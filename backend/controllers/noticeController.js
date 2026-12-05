@@ -1,4 +1,4 @@
-const pool = require('../config/db');
+const { pool } = require('../config/db');
 
 // @desc    Get all notices with metrics and distribution
 // @route   GET /api/notices
@@ -11,28 +11,30 @@ const getNotices = async (req, res) => {
       FROM notices n
       JOIN users u ON n.created_by = u.id
     `;
-    let conditions = [];
-    let params = [];
+    const conditions = [];
+    const params = [];
 
     if (search && search.trim() !== '') {
-      conditions.push(`(n.title LIKE ? OR n.content LIKE ? OR n.notice_id LIKE ? OR n.category LIKE ? OR n.audience LIKE ?)`);
-      const searchPattern = `%${search.trim()}%`;
-      params.push(searchPattern, searchPattern, searchPattern, searchPattern, searchPattern);
+      params.push(`%${search.trim()}%`);
+      const idx = params.length;
+      conditions.push(
+        `(n.title ILIKE $${idx} OR n.content ILIKE $${idx} OR n.notice_id ILIKE $${idx} OR n.category ILIKE $${idx} OR n.audience ILIKE $${idx})`
+      );
     }
 
     if (status && status !== 'All') {
-      conditions.push('n.status = ?');
       params.push(status.toLowerCase());
+      conditions.push(`n.status = $${params.length}`);
     }
 
     if (category && category !== 'All') {
-      conditions.push('n.category = ?');
       params.push(category);
+      conditions.push(`n.category = $${params.length}`);
     }
 
     if (priority && priority !== 'All') {
-      conditions.push('n.priority = ?');
       params.push(priority.toLowerCase());
+      conditions.push(`n.priority = $${params.length}`);
     }
 
     if (conditions.length > 0) {
@@ -41,81 +43,77 @@ const getNotices = async (req, res) => {
 
     query += ' ORDER BY n.created_at DESC';
 
-    const [notices] = await pool.query(query, params);
+    const [noticesRes, metricsQueryRes, distQueryRes] = await Promise.all([
+      pool.query(query, params),
+      pool.query(`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE status = 'published')::int AS active,
+          COUNT(*) FILTER (WHERE status = 'scheduled')::int AS scheduled,
+          COUNT(*) FILTER (WHERE status IN ('expired', 'archived'))::int AS archived
+        FROM notices
+      `),
+      pool.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE category IN ('Utility', 'Maintenance', 'Utility & Maintenance'))::int AS utility,
+          COUNT(*) FILTER (WHERE category IN ('Event', 'Social', 'Events & Social'))::int AS events,
+          COUNT(*) FILTER (WHERE category IN ('Security', 'Security Updates'))::int AS security,
+          COUNT(*) FILTER (WHERE category NOT IN ('Utility', 'Maintenance', 'Utility & Maintenance', 'Event', 'Social', 'Events & Social', 'Security', 'Security Updates'))::int AS other
+        FROM notices
+      `),
+    ]);
 
-    // Calculate metrics dynamically
-    const [[metricsRes]] = await pool.query(`
-      SELECT 
-        COUNT(*) AS total,
-        SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS active,
-        SUM(CASE WHEN status = 'scheduled' THEN 1 ELSE 0 END) AS scheduled,
-        SUM(CASE WHEN status IN ('expired', 'archived') THEN 1 ELSE 0 END) AS archived
-      FROM notices
-    `);
+    const metricsRes = metricsQueryRes.rows[0] || {};
+    const distributionRes = distQueryRes.rows[0] || {};
 
-    const totalNotices = metricsRes.total || 0;
-    const activeNotices = metricsRes.active || 0;
-    const scheduledNotices = metricsRes.scheduled || 0;
-    const archivedNotices = metricsRes.archived || 0;
+    const totalDist =
+      (distributionRes.utility || 0) +
+        (distributionRes.events || 0) +
+        (distributionRes.security || 0) +
+        (distributionRes.other || 0) || 1;
 
-    // Notice distribution (by category)
-    const [[distributionRes]] = await pool.query(`
-      SELECT 
-        SUM(CASE WHEN category IN ('Utility', 'Maintenance', 'Utility & Maintenance') THEN 1 ELSE 0 END) AS utility,
-        SUM(CASE WHEN category IN ('Event', 'Social', 'Events & Social') THEN 1 ELSE 0 END) AS events,
-        SUM(CASE WHEN category IN ('Security', 'Security Updates') THEN 1 ELSE 0 END) AS security,
-        SUM(CASE WHEN category NOT IN ('Utility', 'Maintenance', 'Utility & Maintenance', 'Event', 'Social', 'Events & Social', 'Security', 'Security Updates') THEN 1 ELSE 0 END) AS other
-      FROM notices
-    `);
-
-    const totalDist = (distributionRes.utility || 0) + (distributionRes.events || 0) + (distributionRes.security || 0) + (distributionRes.other || 0) || 1;
-    
     const distribution = {
       utility: Math.round(((distributionRes.utility || 0) / totalDist) * 100),
       events: Math.round(((distributionRes.events || 0) / totalDist) * 100),
       security: Math.round(((distributionRes.security || 0) / totalDist) * 100),
-      other: Math.round(((distributionRes.other || 0) / totalDist) * 100)
+      other: Math.round(((distributionRes.other || 0) / totalDist) * 100),
     };
 
-    // Notice Activity log items
-    const activities = [
-      {
-        id: 1,
-        title: '"Water Maintenance" notice published successfully',
-        message: 'Sent to 420 residents in Tower A & B via Email and App Notification.',
-        time: '2 mins ago',
-        status: 'published',
-        badge: 'PUBLISHED',
-        badge2: 'EMAIL SENT'
-      },
-      {
-        id: 2,
-        title: '"Annual General Meeting" scheduled for Nov 15',
-        message: 'Notice will be auto-published on Nov 1st at 09:00 AM.',
-        time: '1 hour ago',
-        status: 'scheduled',
-        badge: 'SCHEDULED'
-      },
-      {
-        id: 3,
-        title: '"Yoga Session Registration" archived',
-        message: 'Expiry date reached. Notice moved to archive folder.',
-        time: '5 hours ago',
-        status: 'archived',
-        badge: 'ARCHIVED'
-      }
-    ];
+    // Build recent notice activity items from latest notices when available
+    const recentNotices = noticesRes.rows.slice(0, 3);
+    const activities =
+      recentNotices.length > 0
+        ? recentNotices.map((n) => ({
+            id: n.id,
+            title: `"${n.title}" (${n.status})`,
+            message: `${n.category} notice targeted to ${n.audience || 'All Residents'}.`,
+            time: new Date(n.created_at).toLocaleDateString(),
+            status: n.status,
+            badge: (n.status || 'published').toUpperCase(),
+            badge2: n.priority ? n.priority.toUpperCase() : undefined,
+          }))
+        : [
+            {
+              id: 1,
+              title: '"Water Maintenance" notice published successfully',
+              message: 'Sent to residents in Block A & B via Email and App Notification.',
+              time: '2 mins ago',
+              status: 'published',
+              badge: 'PUBLISHED',
+              badge2: 'EMAIL SENT',
+            },
+          ];
 
     return res.status(200).json({
-      notices,
+      notices: noticesRes.rows,
       metrics: {
-        totalNotices,
-        activeNotices,
-        scheduledNotices,
-        archivedNotices
+        totalNotices: metricsRes.total || 0,
+        activeNotices: metricsRes.active || 0,
+        scheduledNotices: metricsRes.scheduled || 0,
+        archivedNotices: metricsRes.archived || 0,
       },
       distribution,
-      activities
+      activities,
     });
   } catch (error) {
     console.error('Get notices error:', error);
@@ -127,7 +125,15 @@ const getNotices = async (req, res) => {
 // @route   POST /api/notices
 // @access  Private (Admin / Staff)
 const createNotice = async (req, res) => {
-  const { title, content, category = 'Other', expiry_date = null, priority = 'low', audience = 'All Residents', status = 'published' } = req.body;
+  const {
+    title,
+    content,
+    category = 'Other',
+    expiry_date = null,
+    priority = 'low',
+    audience = 'All Residents',
+    status = 'published',
+  } = req.body;
   const userId = req.user.id;
 
   try {
@@ -135,20 +141,19 @@ const createNotice = async (req, res) => {
       return res.status(400).json({ message: 'Title and content are required.' });
     }
 
-    // Generate NOT-yyyy-xxx sequential ID
     const year = new Date().getFullYear();
     const randomNum = Math.floor(100 + Math.random() * 900);
     const noticeIdStr = `NOT-${year}-${randomNum}`;
 
-    const [result] = await pool.query(
-      `INSERT INTO notices (notice_id, title, content, category, created_by, expiry_date, priority, audience, status) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    await pool.query(
+      `INSERT INTO notices (notice_id, title, content, category, created_by, expiry_date, priority, audience, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
       [noticeIdStr, title, content, category, userId, expiry_date || null, priority, audience, status]
     );
 
     return res.status(201).json({
       message: 'Notice published successfully.',
-      noticeId: noticeIdStr
+      noticeId: noticeIdStr,
     });
   } catch (error) {
     console.error('Create notice error:', error);
@@ -164,15 +169,15 @@ const updateNotice = async (req, res) => {
   const { title, content, category, expiry_date, priority, audience, status } = req.body;
 
   try {
-    const [existing] = await pool.query('SELECT * FROM notices WHERE id = ?', [id]);
+    const { rows: existing } = await pool.query('SELECT id FROM notices WHERE id = $1', [id]);
     if (existing.length === 0) {
       return res.status(404).json({ message: 'Notice not found.' });
     }
 
     await pool.query(
-      `UPDATE notices 
-       SET title = ?, content = ?, category = ?, expiry_date = ?, priority = ?, audience = ?, status = ? 
-       WHERE id = ?`,
+      `UPDATE notices
+       SET title = $1, content = $2, category = $3, expiry_date = $4, priority = $5, audience = $6, status = $7
+       WHERE id = $8`,
       [title, content, category, expiry_date || null, priority, audience, status, id]
     );
 
@@ -185,17 +190,17 @@ const updateNotice = async (req, res) => {
 
 // @desc    Delete a notice
 // @route   DELETE /api/notices/:id
-// @access  Private (Admin / Staff)
+// @access  Private (Admin only)
 const deleteNotice = async (req, res) => {
   const { id } = req.params;
 
   try {
-    const [existing] = await pool.query('SELECT * FROM notices WHERE id = ?', [id]);
+    const { rows: existing } = await pool.query('SELECT id FROM notices WHERE id = $1', [id]);
     if (existing.length === 0) {
       return res.status(404).json({ message: 'Notice not found.' });
     }
 
-    await pool.query('DELETE FROM notices WHERE id = ?', [id]);
+    await pool.query('DELETE FROM notices WHERE id = $1', [id]);
     return res.status(200).json({ message: 'Notice deleted successfully.' });
   } catch (error) {
     console.error('Delete notice error:', error);
@@ -207,5 +212,5 @@ module.exports = {
   createNotice,
   getNotices,
   updateNotice,
-  deleteNotice
+  deleteNotice,
 };

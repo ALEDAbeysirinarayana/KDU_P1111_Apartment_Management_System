@@ -1,4 +1,4 @@
-const pool = require('../config/db');
+const { pool } = require('../config/db');
 
 // @desc    Get all events with metrics and participation overview
 // @route   GET /api/events
@@ -7,54 +7,51 @@ const getEvents = async (req, res) => {
   try {
     const { search } = req.query;
     let query = `
-      SELECT e.*, COUNT(r.id) AS regs
+      SELECT e.*, COUNT(r.id)::int AS regs
       FROM events e
       LEFT JOIN event_registrations r ON e.id = r.event_id
     `;
-    let params = [];
+    const params = [];
 
     if (search && search.trim() !== '') {
-      query += ` WHERE e.name LIKE ? OR e.type LIKE ? OR e.location LIKE ? OR e.event_id LIKE ?`;
-      const searchPattern = `%${search.trim()}%`;
-      params.push(searchPattern, searchPattern, searchPattern, searchPattern);
+      params.push(`%${search.trim()}%`);
+      query += ` WHERE e.name ILIKE $1 OR e.type ILIKE $1 OR e.location ILIKE $1 OR e.event_id ILIKE $1`;
     }
 
     query += ` GROUP BY e.id ORDER BY e.date ASC, e.time ASC`;
 
-    const [events] = await pool.query(query, params);
+    const [eventsRes, metricsRes, regsMetricRes, overviewRes] = await Promise.all([
+      pool.query(query, params),
+      pool.query(`
+        SELECT
+          COUNT(*)::int AS total_events,
+          COUNT(*) FILTER (WHERE status IN ('Upcoming', 'Registration Open'))::int AS upcoming_events,
+          COUNT(*) FILTER (WHERE status = 'Completed')::int AS completed_events
+        FROM events
+      `),
+      pool.query('SELECT COUNT(*)::int AS active_registrations FROM event_registrations'),
+      pool.query(`
+        SELECT e.name, COUNT(r.id)::int AS residents
+        FROM events e
+        LEFT JOIN event_registrations r ON e.id = r.event_id
+        GROUP BY e.id
+        ORDER BY residents DESC
+        LIMIT 5
+      `),
+    ]);
 
-    // Calculate metrics
-    const [[metrics]] = await pool.query(`
-      SELECT 
-        COUNT(*) AS total_events,
-        SUM(CASE WHEN status IN ('Upcoming', 'Registration Open') THEN 1 ELSE 0 END) AS upcoming_events,
-        SUM(CASE WHEN status = 'Completed' THEN 1 ELSE 0 END) AS completed_events
-      FROM events
-    `);
-
-    const [[regsMetric]] = await pool.query(`
-      SELECT COUNT(*) AS active_registrations FROM event_registrations
-    `);
-
-    // Participation Overview (Top events with highest registrations)
-    const [participationOverview] = await pool.query(`
-      SELECT e.name, COUNT(r.id) AS residents
-      FROM events e
-      LEFT JOIN event_registrations r ON e.id = r.event_id
-      GROUP BY e.id
-      ORDER BY residents DESC
-      LIMIT 5
-    `);
+    const metrics = metricsRes.rows[0] || {};
+    const regsMetric = regsMetricRes.rows[0] || {};
 
     return res.status(200).json({
-      events,
+      events: eventsRes.rows,
       metrics: {
         totalEvents: metrics.total_events || 0,
         upcomingEvents: metrics.upcoming_events || 0,
         activeRegistrations: regsMetric.active_registrations || 0,
-        completedEvents: metrics.completed_events || 0
+        completedEvents: metrics.completed_events || 0,
       },
-      participationOverview
+      participationOverview: overviewRes.rows,
     });
   } catch (error) {
     console.error('Get events error:', error);
@@ -73,18 +70,17 @@ const createEvent = async (req, res) => {
       return res.status(400).json({ message: 'All fields are required.' });
     }
 
-    // Generate unique EV-xxx ID
     const randomNum = Math.floor(100 + Math.random() * 900);
     const eventIdStr = `EV-${randomNum}`;
 
     await pool.query(
-      'INSERT INTO events (event_id, name, type, date, time, location, status) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO events (event_id, name, type, date, time, location, status) VALUES ($1, $2, $3, $4, $5, $6, $7)',
       [eventIdStr, name, type, date, time, location, status]
     );
 
     return res.status(201).json({
       message: 'Event created successfully.',
-      eventId: eventIdStr
+      eventId: eventIdStr,
     });
   } catch (error) {
     console.error('Create event error:', error);
@@ -94,20 +90,19 @@ const createEvent = async (req, res) => {
 
 // @desc    Update an existing event
 // @route   PUT /api/events/:id
-// @access  Private (Admin/Staff)
+// @access  Private (Admin/Senior Manager)
 const updateEvent = async (req, res) => {
   const { id } = req.params;
   const { name, type, date, time, location, status } = req.body;
 
   try {
-    // Check if event exists
-    const [existing] = await pool.query('SELECT * FROM events WHERE id = ?', [id]);
+    const { rows: existing } = await pool.query('SELECT * FROM events WHERE id = $1', [id]);
     if (existing.length === 0) {
       return res.status(404).json({ message: 'Event not found.' });
     }
 
     await pool.query(
-      'UPDATE events SET name = ?, type = ?, date = ?, time = ?, location = ?, status = ? WHERE id = ?',
+      'UPDATE events SET name = $1, type = $2, date = $3, time = $4, location = $5, status = $6 WHERE id = $7',
       [name, type, date, time, location, status, id]
     );
 
@@ -120,17 +115,17 @@ const updateEvent = async (req, res) => {
 
 // @desc    Delete an event
 // @route   DELETE /api/events/:id
-// @access  Private (Admin/Staff)
+// @access  Private (Admin only)
 const deleteEvent = async (req, res) => {
   const { id } = req.params;
 
   try {
-    const [existing] = await pool.query('SELECT * FROM events WHERE id = ?', [id]);
+    const { rows: existing } = await pool.query('SELECT id FROM events WHERE id = $1', [id]);
     if (existing.length === 0) {
       return res.status(404).json({ message: 'Event not found.' });
     }
 
-    await pool.query('DELETE FROM events WHERE id = ?', [id]);
+    await pool.query('DELETE FROM events WHERE id = $1', [id]);
     return res.status(200).json({ message: 'Event deleted successfully.' });
   } catch (error) {
     console.error('Delete event error:', error);
@@ -145,7 +140,7 @@ const getRegistrations = async (req, res) => {
   try {
     const { search } = req.query;
     let query = `
-      SELECT 
+      SELECT
         r.id,
         r.reg_id,
         r.attendance,
@@ -158,17 +153,16 @@ const getRegistrations = async (req, res) => {
       JOIN events e ON r.event_id = e.id
       JOIN users u ON r.user_id = u.id
     `;
-    let params = [];
+    const params = [];
 
     if (search && search.trim() !== '') {
-      query += ` WHERE e.name LIKE ? OR u.full_name LIKE ? OR r.reg_id LIKE ? OR u.unit_number LIKE ?`;
-      const searchPattern = `%${search.trim()}%`;
-      params.push(searchPattern, searchPattern, searchPattern, searchPattern);
+      params.push(`%${search.trim()}%`);
+      query += ` WHERE e.name ILIKE $1 OR u.full_name ILIKE $1 OR r.reg_id ILIKE $1 OR u.unit_number ILIKE $1`;
     }
 
     query += ` ORDER BY r.created_at DESC`;
 
-    const [registrations] = await pool.query(query, params);
+    const { rows: registrations } = await pool.query(query, params);
     return res.status(200).json(registrations);
   } catch (error) {
     console.error('Get registrations error:', error);
@@ -188,12 +182,12 @@ const updateAttendance = async (req, res) => {
       return res.status(400).json({ message: 'Invalid or missing attendance status.' });
     }
 
-    const [existing] = await pool.query('SELECT * FROM event_registrations WHERE id = ?', [id]);
+    const { rows: existing } = await pool.query('SELECT id FROM event_registrations WHERE id = $1', [id]);
     if (existing.length === 0) {
       return res.status(404).json({ message: 'Registration record not found.' });
     }
 
-    await pool.query('UPDATE event_registrations SET attendance = ? WHERE id = ?', [attendance, id]);
+    await pool.query('UPDATE event_registrations SET attendance = $1 WHERE id = $2', [attendance, id]);
     return res.status(200).json({ message: 'Attendance status updated successfully.' });
   } catch (error) {
     console.error('Update attendance error:', error);
@@ -209,8 +203,7 @@ const registerForEvent = async (req, res) => {
   const userId = req.user.id;
 
   try {
-    // Check if event exists
-    const [event] = await pool.query('SELECT * FROM events WHERE id = ?', [eventId]);
+    const { rows: event } = await pool.query('SELECT * FROM events WHERE id = $1', [eventId]);
     if (event.length === 0) {
       return res.status(404).json({ message: 'Event not found.' });
     }
@@ -219,9 +212,8 @@ const registerForEvent = async (req, res) => {
       return res.status(400).json({ message: 'Cannot register for a completed event.' });
     }
 
-    // Check if already registered
-    const [existing] = await pool.query(
-      'SELECT * FROM event_registrations WHERE event_id = ? AND user_id = ?',
+    const { rows: existing } = await pool.query(
+      'SELECT id FROM event_registrations WHERE event_id = $1 AND user_id = $2',
       [eventId, userId]
     );
 
@@ -229,18 +221,17 @@ const registerForEvent = async (req, res) => {
       return res.status(400).json({ message: 'You are already registered for this event.' });
     }
 
-    // Generate RG-xxxx ID
     const randomNum = Math.floor(100 + Math.random() * 900);
     const regIdStr = `RG-1${randomNum}`;
 
     await pool.query(
-      'INSERT INTO event_registrations (reg_id, event_id, user_id, attendance) VALUES (?, ?, ?, ?)',
-      [regIdStr, eventId, userId, 'registered']
+      "INSERT INTO event_registrations (reg_id, event_id, user_id, attendance) VALUES ($1, $2, $3, 'registered')",
+      [regIdStr, eventId, userId]
     );
 
     return res.status(201).json({
       message: 'Successfully registered for the event.',
-      regId: regIdStr
+      regId: regIdStr,
     });
   } catch (error) {
     console.error('Register for event error:', error);
@@ -256,8 +247,8 @@ const unregisterFromEvent = async (req, res) => {
   const userId = req.user.id;
 
   try {
-    const [existing] = await pool.query(
-      'SELECT * FROM event_registrations WHERE event_id = ? AND user_id = ?',
+    const { rows: existing } = await pool.query(
+      'SELECT id FROM event_registrations WHERE event_id = $1 AND user_id = $2',
       [eventId, userId]
     );
 
@@ -265,10 +256,7 @@ const unregisterFromEvent = async (req, res) => {
       return res.status(404).json({ message: 'Registration record not found.' });
     }
 
-    await pool.query(
-      'DELETE FROM event_registrations WHERE event_id = ? AND user_id = ?',
-      [eventId, userId]
-    );
+    await pool.query('DELETE FROM event_registrations WHERE event_id = $1 AND user_id = $2', [eventId, userId]);
 
     return res.status(200).json({ message: 'Successfully unregistered from the event.' });
   } catch (error) {
@@ -284,12 +272,12 @@ const getMyRegistrations = async (req, res) => {
   const userId = req.user.id;
 
   try {
-    const [registrations] = await pool.query(
-      'SELECT event_id FROM event_registrations WHERE user_id = ?',
+    const { rows: registrations } = await pool.query(
+      'SELECT event_id FROM event_registrations WHERE user_id = $1',
       [userId]
     );
 
-    const registeredIds = registrations.map(r => r.event_id);
+    const registeredIds = registrations.map((r) => r.event_id);
     return res.status(200).json(registeredIds);
   } catch (error) {
     console.error('Get my registrations error:', error);
@@ -306,5 +294,5 @@ module.exports = {
   updateAttendance,
   registerForEvent,
   unregisterFromEvent,
-  getMyRegistrations
+  getMyRegistrations,
 };

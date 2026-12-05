@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate, Link } from 'react-router-dom';
 import { Lock, AtSign, Loader2, Building, Eye, EyeOff, IdCard, ChevronDown, LogIn, KeyRound } from 'lucide-react';
@@ -18,7 +18,7 @@ export default function Login() {
   const [submitting, setSubmitting] = useState(false);
 
   const STAFF_SUB_ROLES = [
-    { value: 'admin_staff',    label: 'Admin Staff' },
+    { value: 'admin_staff', label: 'Admin Staff' },
     { value: 'senior_manager', label: 'Senior Manager' },
   ];
 
@@ -51,12 +51,12 @@ export default function Login() {
       {/* Centered Main Box */}
       <div className="flex-1 flex items-center justify-center w-full my-2 sm:my-4">
         <div className="max-w-[980px] w-full bg-white rounded-3xl shadow-xl shadow-blue-900/5 border border-slate-200/50 p-3 sm:p-4 md:p-5 lg:p-6 flex flex-col md:flex-row gap-5 md:gap-6 lg:gap-8">
-          
+
           {/* Left Side: Brand Panel */}
           <div className="hidden md:flex md:w-[45%] bg-[#133fbd] rounded-2xl p-5 lg:p-7 text-white flex-col justify-between relative overflow-hidden shadow-inner">
             {/* Soft decorative glow background */}
             <div className="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-full blur-3xl pointer-events-none"></div>
-            
+
             {/* Header */}
             <div>
               <div className="flex items-center gap-2 text-white/95 font-semibold text-base tracking-tight">
@@ -105,14 +105,16 @@ export default function Login() {
                     Please enter your credentials to access the dashboard
                   </p>
                 </div>
-                {/* Discreet Access Icon */}
-                <Link
-                  to="/credentials"
-                  title="Access Credentials"
-                  className="p-1.5 rounded-lg text-slate-300 hover:text-blue-600 hover:bg-blue-50 transition-all cursor-pointer shrink-0"
-                >
-                  <KeyRound className="w-4 h-4" />
-                </Link>
+                {/* Discreet Access Icon (dev / demo mode only) */}
+                {(!import.meta.env.PROD || import.meta.env.VITE_ENABLE_DEMO_CREDENTIALS === 'true') && (
+                  <Link
+                    to="/credentials"
+                    title="Access Credentials"
+                    className="p-1.5 rounded-lg text-slate-300 hover:text-blue-600 hover:bg-blue-50 transition-all cursor-pointer shrink-0"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                  </Link>
+                )}
               </div>
 
               {/* Error Message */}
@@ -125,7 +127,7 @@ export default function Login() {
 
               {/* Form */}
               <form onSubmit={handleSubmit} className="space-y-3">
-                
+
                 {/* Email / Username Field */}
                 <div>
                   <label className="text-[9.5px] font-bold text-slate-500 tracking-wider uppercase mb-1 block">
