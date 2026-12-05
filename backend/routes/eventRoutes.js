@@ -9,19 +9,24 @@ const {
   updateAttendance,
   registerForEvent,
   unregisterFromEvent,
-  getMyRegistrations
+  getMyRegistrations,
 } = require('../controllers/eventController');
-const { verifyToken, authorizeRoles } = require('../middleware/authMiddleware');
+const { verifyToken, authorizeRoles, authorizeStaffPermission } = require('../middleware/authMiddleware');
 
 // Event routes
 router.get('/', verifyToken, getEvents);
-router.post('/', verifyToken, authorizeRoles('admin', 'staff'), createEvent);
-router.put('/:id', verifyToken, authorizeRoles('admin', 'staff'), updateEvent);
-router.delete('/:id', verifyToken, authorizeRoles('admin', 'staff'), deleteEvent);
+router.post('/', verifyToken, authorizeStaffPermission('events', 'add'), createEvent);
+router.put('/:id', verifyToken, authorizeStaffPermission('events', 'edit'), updateEvent);
+router.delete('/:id', verifyToken, authorizeRoles('admin'), deleteEvent);
 
-// Registration routes for Admins
+// Registration routes for Admins/Staff/Maintenance
 router.get('/registrations', verifyToken, authorizeRoles('admin', 'staff', 'maintenance'), getRegistrations);
-router.put('/registrations/:id/attendance', verifyToken, authorizeRoles('admin', 'staff', 'maintenance'), updateAttendance);
+router.put(
+  '/registrations/:id/attendance',
+  verifyToken,
+  authorizeStaffPermission('events', 'add', { alsoAllowRoles: ['maintenance'] }),
+  updateAttendance
+);
 
 // Resident action routes
 router.get('/my-registrations', verifyToken, authorizeRoles('homeowner', 'tenant'), getMyRegistrations);

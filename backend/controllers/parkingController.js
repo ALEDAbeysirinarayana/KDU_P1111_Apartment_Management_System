@@ -1,16 +1,16 @@
-const pool = require('../config/db');
+const { pool, withTransaction } = require('../config/db');
 
-// Helper to get unit ID for a resident
+// Helper to get unit IDs for a resident
 async function getResidentUnitId(userId, role) {
   let query = '';
   if (role === 'homeowner') {
-    query = 'SELECT id FROM units WHERE owner_id = ?';
+    query = 'SELECT id FROM units WHERE owner_id = $1';
   } else if (role === 'tenant') {
-    query = 'SELECT id FROM units WHERE tenant_id = ?';
+    query = 'SELECT id FROM units WHERE tenant_id = $1';
   } else {
     return null;
   }
-  const [units] = await pool.query(query, [userId]);
+  const { rows: units } = await pool.query(query, [userId]);
   return units.length > 0 ? units[0].id : null;
 }
 
@@ -19,11 +19,11 @@ async function getResidentUnitId(userId, role) {
 // @access  Private
 const getParkingSlots = async (req, res) => {
   try {
-    const [slots] = await pool.query(`
-      SELECT 
-        p.*, 
-        u.block_name, 
-        u.floor_number, 
+    const { rows: slots } = await pool.query(`
+      SELECT
+        p.*,
+        u.block_name,
+        u.floor_number,
         u.unit_number,
         COALESCE(tenant.full_name, owner.full_name) AS resident_name,
         COALESCE(tenant.vehicle_number, owner.vehicle_number) AS vehicle_number
@@ -49,11 +49,11 @@ const getMyParkingSlots = async (req, res) => {
   try {
     const unitId = await getResidentUnitId(userId, role);
     if (!unitId) {
-      return res.status(200).json([]); // Return empty instead of error
+      return res.status(200).json([]);
     }
 
-    const [slots] = await pool.query(
-      'SELECT * FROM parking_management WHERE unit_id = ? AND (type = "permanent" OR status = "approved")',
+    const { rows: slots } = await pool.query(
+      "SELECT * FROM parking_management WHERE unit_id = $1 AND (type = 'permanent' OR status = 'approved')",
       [unitId]
     );
 
@@ -76,9 +76,9 @@ const getMyVisitorRequests = async (req, res) => {
       return res.status(200).json([]);
     }
 
-    const [requests] = await pool.query(
-      `SELECT * FROM parking_management 
-       WHERE unit_id = ? AND type = 'guest'
+    const { rows: requests } = await pool.query(
+      `SELECT * FROM parking_management
+       WHERE unit_id = $1 AND type = 'guest'
        ORDER BY created_at DESC`,
       [unitId]
     );
@@ -107,25 +107,28 @@ const requestGuestParking = async (req, res) => {
       return res.status(400).json({ message: 'Only residents associated with a unit can request guest parking.' });
     }
 
-    const [existingBookings] = await pool.query(
-      'SELECT id, status FROM parking_management WHERE slot_number = ? AND guest_date = ?',
+    const { rows: existingBookings } = await pool.query(
+      'SELECT id, status FROM parking_management WHERE slot_number = $1 AND guest_date = $2',
       [slot_number, guest_date]
     );
 
-    const isBooked = existingBookings.some(booking => ['approved', 'pending', 'active'].includes(booking.status));
+    const isBooked = existingBookings.some((booking) => ['approved', 'pending', 'active'].includes(booking.status));
     if (isBooked) {
       return res.status(400).json({ message: 'This guest parking slot is already requested or approved for this date.' });
     }
 
     await pool.query(
-      `INSERT INTO parking_management 
-       (unit_id, slot_number, type, guest_date, visitor_name, visitor_vehicle, arrival_time, reason, status) 
-       VALUES (?, ?, 'guest', ?, ?, ?, ?, ?, 'pending')`,
+      `INSERT INTO parking_management
+       (unit_id, slot_number, type, guest_date, visitor_name, visitor_vehicle, arrival_time, reason, status)
+       VALUES ($1, $2, 'guest', $3, $4, $5, $6, $7, 'pending')`,
       [unitId, slot_number, guest_date, visitor_name || null, visitor_vehicle || null, arrival_time || null, reason || null]
     );
 
     return res.status(201).json({ message: 'Guest parking request submitted successfully.' });
   } catch (error) {
+    if (error.code === '23505') {
+      return res.status(400).json({ message: 'This guest parking slot is already requested for this date.' });
+    }
     console.error('Request guest parking error:', error);
     return res.status(500).json({ message: 'Internal server error.' });
   }
@@ -143,31 +146,41 @@ const approveGuestParking = async (req, res) => {
       return res.status(400).json({ message: 'Valid status (approved/rejected) is required.' });
     }
 
-    const [request] = await pool.query('SELECT * FROM parking_management WHERE id = ? AND type = "guest"', [id]);
-    if (request.length === 0) {
-      return res.status(404).json({ message: 'Guest parking request not found.' });
-    }
-
-    if (status === 'approved') {
-      const [alreadyApproved] = await pool.query(
-        'SELECT id FROM parking_management WHERE slot_number = ? AND guest_date = ? AND status = "approved" AND id != ?',
-        [request[0].slot_number, request[0].guest_date, id]
+    const outcome = await withTransaction(async (client) => {
+      const { rows: request } = await client.query(
+        "SELECT * FROM parking_management WHERE id = $1 AND type = 'guest' FOR UPDATE",
+        [id]
       );
-
-      if (alreadyApproved.length > 0) {
-        return res.status(400).json({ message: 'Cannot approve. Another request is already approved for this slot on this date.' });
+      if (request.length === 0) {
+        return { statusCode: 404, message: 'Guest parking request not found.' };
       }
 
-      await pool.query('UPDATE parking_management SET status = "approved" WHERE id = ?', [id]);
-      await pool.query(
-        'UPDATE parking_management SET status = "rejected" WHERE slot_number = ? AND guest_date = ? AND status = "pending" AND id != ?',
-        [request[0].slot_number, request[0].guest_date, id]
-      );
-    } else {
-      await pool.query('UPDATE parking_management SET status = "rejected" WHERE id = ?', [id]);
-    }
+      if (status === 'approved') {
+        const { rows: alreadyApproved } = await client.query(
+          "SELECT id FROM parking_management WHERE slot_number = $1 AND guest_date = $2 AND status = 'approved' AND id != $3",
+          [request[0].slot_number, request[0].guest_date, id]
+        );
 
-    return res.status(200).json({ message: `Guest parking request has been ${status}.` });
+        if (alreadyApproved.length > 0) {
+          return {
+            statusCode: 400,
+            message: 'Cannot approve. Another request is already approved for this slot on this date.',
+          };
+        }
+
+        await client.query("UPDATE parking_management SET status = 'approved' WHERE id = $1", [id]);
+        await client.query(
+          "UPDATE parking_management SET status = 'rejected' WHERE slot_number = $1 AND guest_date = $2 AND status = 'pending' AND id != $3",
+          [request[0].slot_number, request[0].guest_date, id]
+        );
+      } else {
+        await client.query("UPDATE parking_management SET status = 'rejected' WHERE id = $1", [id]);
+      }
+
+      return { statusCode: 200, message: `Guest parking request has been ${status}.` };
+    });
+
+    return res.status(outcome.statusCode).json({ message: outcome.message });
   } catch (error) {
     console.error('Approve guest parking error:', error);
     return res.status(500).json({ message: 'Internal server error.' });
@@ -179,5 +192,5 @@ module.exports = {
   getMyParkingSlots,
   getMyVisitorRequests,
   requestGuestParking,
-  approveGuestParking
+  approveGuestParking,
 };

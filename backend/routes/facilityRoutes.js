@@ -8,9 +8,9 @@ const {
   getFacilities,
   createFacility,
   updateFacility,
-  deleteFacility
+  deleteFacility,
 } = require('../controllers/facilityController');
-const { verifyToken, authorizeRoles } = require('../middleware/authMiddleware');
+const { verifyToken, authorizeRoles, authorizeStaffPermission } = require('../middleware/authMiddleware');
 
 // Stats must come BEFORE /reservations and / to avoid route conflicts
 router.get('/stats', verifyToken, getFacilityStats);
@@ -19,8 +19,8 @@ router.get('/reservations', verifyToken, getReservations);
 router.put('/reservations/:id/approve', verifyToken, authorizeRoles('admin', 'staff'), approveReservation);
 
 router.get('/', verifyToken, getFacilities);
-router.post('/', verifyToken, authorizeRoles('admin'), createFacility);
-router.put('/:id', verifyToken, authorizeRoles('admin'), updateFacility);
+router.post('/', verifyToken, authorizeStaffPermission('facility', 'add'), createFacility);
+router.put('/:id', verifyToken, authorizeStaffPermission('facility', 'edit'), updateFacility);
 router.delete('/:id', verifyToken, authorizeRoles('admin'), deleteFacility);
 
 module.exports = router;

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate, Link } from 'react-router-dom';
 import { Lock, AtSign, Loader2, Building, Eye, EyeOff, IdCard, ChevronDown, LogIn, KeyRound } from 'lucide-react';
@@ -105,14 +105,16 @@ export default function Login() {
                     Please enter your credentials to access the dashboard
                   </p>
                 </div>
-                {/* Discreet Access Icon */}
-                <Link
-                  to="/credentials"
-                  title="Access Credentials"
-                  className="p-1.5 rounded-lg text-slate-300 hover:text-blue-600 hover:bg-blue-50 transition-all cursor-pointer shrink-0"
-                >
-                  <KeyRound className="w-4 h-4" />
-                </Link>
+                {/* Discreet Access Icon (dev / demo mode only) */}
+                {(!import.meta.env.PROD || import.meta.env.VITE_ENABLE_DEMO_CREDENTIALS === 'true') && (
+                  <Link
+                    to="/credentials"
+                    title="Access Credentials"
+                    className="p-1.5 rounded-lg text-slate-300 hover:text-blue-600 hover:bg-blue-50 transition-all cursor-pointer shrink-0"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                  </Link>
+                )}
               </div>
 
               {/* Error Message */}

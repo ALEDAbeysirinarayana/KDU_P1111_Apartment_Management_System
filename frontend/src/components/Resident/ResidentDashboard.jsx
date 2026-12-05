@@ -277,7 +277,7 @@ export default function ResidentDashboard() {
       setPaymentMetrics(data.metrics || {});
       setPaymentTransactions(Array.isArray(data.transactions) ? data.transactions : []);
       try {
-        const statsRes = await api.get('/auth/resident-stats');
+        const statsRes = await api.get('/auth/resident-dashboard-stats');
         setResidentStats(statsRes.data);
       } catch (stErr) {
         console.warn('Non-critical stats refresh failed:', stErr);

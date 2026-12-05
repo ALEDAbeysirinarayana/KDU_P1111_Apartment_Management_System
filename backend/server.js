@@ -1,7 +1,11 @@
 const express = require('express');
 const cors = require('cors');
 require('dotenv').config();
-const db = require('./config/db'); // Initialize DB pool and test connection
+
+const { pool, testConnection, closePool } = require('./config/db');
+const { getJwtSecret } = require('./middleware/authMiddleware');
+const { syncUserUnitAllocations } = require('./controllers/unitController');
+
 const authRoutes = require('./routes/authRoutes');
 const unitRoutes = require('./routes/unitRoutes');
 const complaintRoutes = require('./routes/complaintRoutes');
@@ -13,22 +17,50 @@ const eventRoutes = require('./routes/eventRoutes');
 
 const app = express();
 
-// CORS — allow localhost in dev, Vercel URL in production
-const allowedOrigins = [
-  'http://localhost:5173',
-  'http://localhost:3000',
-  process.env.FRONTEND_URL, // set this to your Vercel URL in Render env vars
-].filter(Boolean);
+// Hide Express fingerprint & set baseline security headers
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
 
-app.use(cors({
-  origin: (origin, callback) => {
-    // Allow Postman / server-to-server calls (no origin) and listed origins
-    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
-    callback(new Error(`CORS: Origin ${origin} not allowed`));
-  },
-  credentials: true,
-}));
-app.use(express.json());
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+// CORS — allow localhost in dev, configured Vercel frontend URL(s) in production
+const configuredOrigins = (process.env.FRONTEND_URL || '')
+  .split(',')
+  .map((s) => s.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
+const devOrigins =
+  process.env.NODE_ENV === 'production'
+    ? []
+    : ['http://localhost:5173', 'http://localhost:3000', 'http://localhost:4173'];
+
+const allowedOrigins = new Set([...devOrigins, ...configuredOrigins]);
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      // Allow server-to-server / health checks / curl without Origin header
+      if (!origin) return callback(null, true);
+      const normalized = origin.replace(/\/$/, '');
+      if (allowedOrigins.has(normalized)) {
+        return callback(null, true);
+      }
+      const err = new Error('CORS policy: Origin not allowed');
+      err.status = 403;
+      return callback(err);
+    },
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  })
+);
+
+app.use(express.json({ limit: '1mb' }));
 
 // Mount Routes
 app.use('/api/auth', authRoutes);
@@ -40,13 +72,96 @@ app.use('/api/notices', noticeRoutes);
 app.use('/api/bills', billRoutes);
 app.use('/api/events', eventRoutes);
 
-// Health check endpoint
-app.get('/api/health', (req, res) => {
-  res.status(200).json({ status: 'ok', timestamp: new Date() });
+// Health check endpoint (verifies live PostgreSQL connectivity)
+app.get('/api/health', async (req, res) => {
+  try {
+    await pool.query('SELECT 1');
+    return res.status(200).json({
+      status: 'ok',
+      database: 'connected',
+      environment: process.env.NODE_ENV || 'development',
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error('[Health] Database check failed:', err.message);
+    return res.status(503).json({
+      status: 'error',
+      database: 'disconnected',
+      timestamp: new Date().toISOString(),
+    });
+  }
 });
 
-// Start Server
-const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => {
-  console.log(`Server is running on port ${PORT}`);
+// 404 fallback for unknown API routes
+app.use('/api', (req, res) => {
+  res.status(404).json({ message: 'API endpoint not found.' });
 });
+
+// Centralized error handler (never leaks stack traces or secrets in production)
+app.use((err, req, res, next) => {
+  // Handle PostgreSQL invalid integer input syntax cleanly as 400
+  if (err.code === '22P02') {
+    return res.status(400).json({ message: 'Invalid ID or input parameter format.' });
+  }
+  const status = err.status || (err.type === 'entity.parse.failed' ? 400 : 500);
+  if (status >= 500) {
+    console.error('[Error]', err.message);
+  }
+  const message =
+    status >= 500 && process.env.NODE_ENV === 'production'
+      ? 'Internal server error.'
+      : err.message || 'Internal server error.';
+  res.status(status).json({ message });
+});
+
+let server;
+
+async function startServer() {
+  try {
+    // Fail fast in production if JWT_SECRET is missing or weak
+    getJwtSecret();
+
+    await testConnection();
+    await syncUserUnitAllocations();
+
+    const PORT = parseInt(process.env.PORT, 10) || 5000;
+    const HOST = '0.0.0.0';
+
+    server = app.listen(PORT, HOST, () => {
+      console.log(`Server is running on http://${HOST}:${PORT} (${process.env.NODE_ENV || 'development'})`);
+    });
+  } catch (err) {
+    console.error('[Startup] Failed to start server:', err.message);
+    process.exit(1);
+  }
+}
+
+async function shutdown(signal) {
+  console.log(`\n[Shutdown] Received ${signal}. Closing HTTP server and DB pool...`);
+  if (server) {
+    server.close(async () => {
+      try {
+        await closePool();
+        console.log('[Shutdown] Cleanly shut down.');
+        process.exit(0);
+      } catch (err) {
+        console.error('[Shutdown] Error closing pool:', err.message);
+        process.exit(1);
+      }
+    });
+    // Force exit if connections hang beyond 10s
+    setTimeout(() => process.exit(1), 10000).unref();
+  } else {
+    await closePool().catch(() => {});
+    process.exit(0);
+  }
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+if (require.main === module) {
+  startServer();
+}
+
+module.exports = { app, startServer };

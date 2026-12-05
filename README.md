@@ -86,12 +86,12 @@ The system handles the full lifecycle of apartment operations — from user regi
 | **Icons** | Lucide React | Latest |
 | **Backend Framework** | Express.js | v4.x |
 | **Runtime** | Node.js | v16+ |
-| **Database Client** | mysql2 | v3.x |
+| **Database Client** | pg (node-postgres) | v8.x |
 | **Authentication** | JSON Web Token (JWT) | v9.x |
 | **Password Hashing** | BcryptJS | v2.x |
 | **Environment Config** | Dotenv | v16.x |
 | **Dev Server Reload** | Nodemon | v3.x |
-| **Database** | MySQL Server | 8.x |
+| **Database** | Supabase PostgreSQL | 15+ |
 
 ---
 
@@ -112,10 +112,10 @@ The system follows a classic **Three-Tier Architecture**:
 │       Express / Node.js API Server              │
 │   Auth Middleware → Routes → Controllers        │
 └──────────────────────┬──────────────────────────┘
-                       │  mysql2 (Connection Pool)
+                       │  pg (Connection Pool + SSL)
 ┌──────────────────────▼──────────────────────────┐
 │                 Data Layer                       │
-│          MySQL Relational Database              │
+│        Supabase PostgreSQL Database              │
 │  (Users, Units, Bills, Complaints, Parking...)  │
 └─────────────────────────────────────────────────┘
 ```
@@ -297,9 +297,9 @@ All protected routes require: `Authorization: Bearer <jwt_token>`
 
 Make sure the following are installed:
 
-- **Node.js** v16.x or higher → [nodejs.org](https://nodejs.org)
+- **Node.js** v20.x or higher → [nodejs.org](https://nodejs.org)
 - **Git** → [git-scm.com](https://git-scm.com)
-- **MySQL Server** → [MySQL Community Server](https://dev.mysql.com/downloads/mysql/)
+- **Supabase / PostgreSQL** database → [supabase.com](https://supabase.com)
 
 ### 1. Clone the Repository
 
@@ -310,32 +310,33 @@ cd KDU_P1111_Apartment_Management_System
 
 ### 2. Configure Environment Variables
 
-**Backend** — create/edit `backend/.env`:
+**Backend** — copy `backend/.env.example` to `backend/.env` and configure:
 ```env
+NODE_ENV=development
 PORT=5000
-DB_HOST=localhost
-DB_PORT=3306
-DB_USER=root
-DB_PASSWORD=your_mysql_password
-DB_NAME=apartment_management_system
-JWT_SECRET=your_secure_random_secret_key
+DATABASE_URL=postgresql://postgres.<PROJECT_REF>:<PASSWORD>@aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres
+DB_SSL=true
+DB_SSL_REJECT_UNAUTHORIZED=false
+JWT_SECRET=your_secure_random_secret_key_min_32_chars
+FRONTEND_URL=http://localhost:5173
+ENABLE_DEMO_CREDENTIALS=true
 ```
 
-**Frontend** *(optional — only if backend is on a non-default address)*
-Create `frontend/.env`:
+**Frontend** — copy `frontend/.env.example` to `frontend/.env`:
 ```env
 VITE_API_URL=http://localhost:5000/api
 ```
 
-### 3. Set Up the Database
+### 3. Run Database Migrations & Seed
 
 ```bash
 cd backend
 npm install
-npm run seed
+npm run migrate   # Apply non-destructive PostgreSQL schema + RLS migrations
+npm run seed      # Idempotently seed demo data (if tables are empty)
 ```
 
-> This single command creates the database, all tables, applies schema patches, and seeds all test data.
+> See [`DEPLOYMENT.md`](./DEPLOYMENT.md) for Render + Vercel production deployment instructions and MySQL-to-PostgreSQL data migration steps.
 
 ### 4. Start the Backend Server
 
@@ -377,6 +378,7 @@ Use these pre-seeded accounts to explore different role dashboards:
 | Document | Description |
 | :--- | :--- |
 | [`SETUP.md`](./SETUP.md) | Step-by-step local setup guide |
+| [`DEPLOYMENT.md`](./DEPLOYMENT.md) | Supabase PostgreSQL migration, security & Render/Vercel deployment guide |
 | [`TECHNICAL_DOCUMENTATION.md`](./TECHNICAL_DOCUMENTATION.md) | Full architecture, schema, and API reference |
 
 ---

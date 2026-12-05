@@ -1,0 +1,19 @@
+# Environment variables (NEVER commit secrets)
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-ssr/
+
+# Local database backups & logs
+backend/db/backups/
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db

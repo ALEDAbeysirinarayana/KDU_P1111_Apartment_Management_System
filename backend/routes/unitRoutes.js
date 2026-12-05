@@ -5,22 +5,21 @@ const {
   createUnit,
   allocateUnit,
   getMyUnit,
-  searchResidentUsers
+  searchResidentUsers,
 } = require('../controllers/unitController');
-const { verifyToken, authorizeRoles } = require('../middleware/authMiddleware');
+const { verifyToken, authorizeRoles, authorizeStaffPermission } = require('../middleware/authMiddleware');
 
 // Admin/Staff routes
 router.get('/', verifyToken, authorizeRoles('admin', 'staff'), getUnits);
-router.post('/', verifyToken, authorizeRoles('admin', 'staff'), createUnit);
+router.post('/', verifyToken, authorizeStaffPermission('units', 'add'), createUnit);
 
 // Search approved resident users (homeowners/tenants) for allocation dropdown
 // NOTE: must come before /:id to avoid route collision
 router.get('/resident-users', verifyToken, authorizeRoles('admin', 'staff'), searchResidentUsers);
 
-router.put('/:id', verifyToken, authorizeRoles('admin', 'staff'), allocateUnit);
+router.put('/:id', verifyToken, authorizeStaffPermission('units', 'canAllocate'), allocateUnit);
 
 // Resident route
 router.get('/my-unit', verifyToken, authorizeRoles('homeowner', 'tenant'), getMyUnit);
 
 module.exports = router;
-

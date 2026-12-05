@@ -1,27 +1,26 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const pool = require('../config/db');
+const { pool } = require('../config/db');
+const { getJwtSecret, hasStaffPermission, normalizeSubRole } = require('../middleware/authMiddleware');
 const { sendRegistrationEmail, sendAdminApprovalEmail, sendOwnerApprovalEmail } = require('../utils/emailService');
 require('dotenv').config();
-
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_jwt_key_12345_apartment_system';
 
 // @desc    Register a new user (Homeowner or Tenant)
 // @route   POST /api/auth/register
 // @access  Public
 const register = async (req, res) => {
-  const { 
-    email, 
-    password, 
-    role, 
-    fullName, 
-    nicOrPassport, 
-    phoneNumber, 
-    buildingName, 
-    unitNumber, 
-    vehicleNumber, 
-    ownerEmail, 
-    relationshipToOwner 
+  const {
+    email,
+    password,
+    role,
+    fullName,
+    nicOrPassport,
+    phoneNumber,
+    buildingName,
+    unitNumber,
+    vehicleNumber,
+    ownerEmail,
+    relationshipToOwner,
   } = req.body;
 
   try {
@@ -29,6 +28,8 @@ const register = async (req, res) => {
     if (!email || !password || !role || !fullName || !nicOrPassport || !phoneNumber || !buildingName || !unitNumber) {
       return res.status(400).json({ message: 'All required fields must be filled.' });
     }
+
+    const normalizedEmail = String(email).trim().toLowerCase();
 
     if (password.length < 6) {
       return res.status(400).json({ message: 'Password must be at least 6 characters long.' });
@@ -40,7 +41,7 @@ const register = async (req, res) => {
     }
 
     // 3. Check if email already exists
-    const [existingUsers] = await pool.query('SELECT id FROM users WHERE email = ?', [email]);
+    const { rows: existingUsers } = await pool.query('SELECT id FROM users WHERE LOWER(email) = $1', [normalizedEmail]);
     if (existingUsers.length > 0) {
       return res.status(400).json({ message: 'Email is already registered.' });
     }
@@ -49,15 +50,15 @@ const register = async (req, res) => {
     let finalOwnerId = null;
     if (role === 'tenant') {
       if (!ownerEmail) {
-        return res.status(400).json({ message: 'Tenants must specify the homeowner\'s email.' });
+        return res.status(400).json({ message: "Tenants must specify the homeowner's email." });
       }
       if (!relationshipToOwner) {
         return res.status(400).json({ message: 'Tenants must specify their relationship to the homeowner.' });
       }
 
-      const [homeowner] = await pool.query(
-        'SELECT id, role, status FROM users WHERE email = ?',
-        [ownerEmail]
+      const { rows: homeowner } = await pool.query(
+        'SELECT id, role, status FROM users WHERE LOWER(email) = $1',
+        [String(ownerEmail).trim().toLowerCase()]
       );
 
       if (homeowner.length === 0 || homeowner[0].role !== 'homeowner' || homeowner[0].status !== 'approved') {
@@ -70,27 +71,38 @@ const register = async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(password, salt);
 
-    // 6. Insert user with new columns
-    // owner_approved starts as 0 (it is only meaningful for tenants)
-    const [result] = await pool.query(
+    // 6. Insert user with owner_approved = 0
+    const { rows: inserted } = await pool.query(
       `INSERT INTO users (
         email, password_hash, role, status, owner_id, owner_approved,
         full_name, nic_or_passport, phone_number, building_name, unit_number, vehicle_number, relationship_to_owner
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      RETURNING id`,
       [
-        email, passwordHash, role, 'pending', finalOwnerId, 0,
-        fullName, nicOrPassport, phoneNumber, buildingName, unitNumber, vehicleNumber || null, relationshipToOwner || null
+        normalizedEmail,
+        passwordHash,
+        role,
+        'pending',
+        finalOwnerId,
+        0,
+        fullName.trim(),
+        nicOrPassport.trim(),
+        phoneNumber.trim(),
+        buildingName.trim(),
+        unitNumber.trim(),
+        vehicleNumber ? vehicleNumber.trim() : null,
+        relationshipToOwner ? relationshipToOwner.trim() : null,
       ]
     );
 
     // Send registration confirmation email (fire-and-forget)
-    sendRegistrationEmail({ email, fullName, role }).catch((err) =>
+    sendRegistrationEmail({ email: normalizedEmail, fullName, role }).catch((err) =>
       console.error('[Email] Registration email failed:', err.message)
     );
 
     return res.status(201).json({
       message: 'Registration successful. Your account is pending approval.',
-      userId: result.insertId
+      userId: inserted[0].id,
     });
   } catch (error) {
     console.error('Registration error:', error);
@@ -109,8 +121,11 @@ const login = async (req, res) => {
       return res.status(400).json({ message: 'Email and password are required.' });
     }
 
-    // 1. Fetch user by email
-    const [users] = await pool.query('SELECT * FROM users WHERE email = ?', [email]);
+    // 1. Fetch user by email (case-insensitive)
+    const { rows: users } = await pool.query(
+      'SELECT * FROM users WHERE LOWER(email) = $1',
+      [String(email).trim().toLowerCase()]
+    );
     if (users.length === 0) {
       return res.status(401).json({ message: 'Invalid credentials.' });
     }
@@ -123,19 +138,30 @@ const login = async (req, res) => {
       return res.status(401).json({ message: 'Invalid credentials.' });
     }
 
-    // 3. CRITICAL LOGIN LOGIC: check status
+    // 3. CRITICAL LOGIN LOGIC: check account status (including suspended!)
     if (user.status === 'pending') {
       return res.status(403).json({ message: 'Your registration is pending approval.' });
     }
-
     if (user.status === 'rejected') {
       return res.status(403).json({ message: 'Your registration has been rejected.' });
+    }
+    if (user.status === 'suspended') {
+      return res.status(403).json({ message: 'Your account has been suspended. Please contact management.' });
+    }
+    if (user.status !== 'approved') {
+      return res.status(403).json({ message: 'Your account is not active.' });
     }
 
     // 4. Generate JWT Token
     const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role, sub_role: user.sub_role || null, full_name: user.full_name || null },
-      JWT_SECRET,
+      {
+        id: user.id,
+        email: user.email,
+        role: user.role,
+        sub_role: user.sub_role || null,
+        full_name: user.full_name || null,
+      },
+      getJwtSecret(),
       { expiresIn: '24h' }
     );
 
@@ -146,8 +172,8 @@ const login = async (req, res) => {
         email: user.email,
         role: user.role,
         sub_role: user.sub_role || null,
-        full_name: user.full_name || null
-      }
+        full_name: user.full_name || null,
+      },
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -155,41 +181,42 @@ const login = async (req, res) => {
   }
 };
 
-// @desc    Get pending approvals (Admin or Homeowner)
+// @desc    Get pending approvals (Admin/Staff or Homeowner)
 // @route   GET /api/auth/pending-approvals
-// @access  Private (Admin / Homeowner)
+// @access  Private (Admin / Staff / Homeowner)
 const getPendingApprovals = async (req, res) => {
   const { role, id: userId } = req.user;
 
   try {
     if (role === 'admin' || role === 'staff') {
-      // Admin/Staff sees pending homeowners and pending tenants that are already homeowner-approved
-      const [pendingHomeowners] = await pool.query(
-        `SELECT id, email, role, status, created_at, 
+      const { rows: pendingHomeowners } = await pool.query(
+        `SELECT id, email, role, status, created_at,
                 full_name, nic_or_passport, phone_number, building_name, unit_number, vehicle_number
-         FROM users 
-         WHERE role = "homeowner" AND status = "pending"`
+         FROM users
+         WHERE role = 'homeowner' AND status = 'pending'
+         ORDER BY created_at DESC`
       );
 
-      const [pendingTenants] = await pool.query(
+      const { rows: pendingTenants } = await pool.query(
         `SELECT t.id, t.email, t.role, t.status, t.created_at, o.email AS owner_email,
                 t.full_name, t.nic_or_passport, t.phone_number, t.building_name, t.unit_number, t.vehicle_number, t.relationship_to_owner
-         FROM users t 
-         JOIN users o ON t.owner_id = o.id 
-         WHERE t.role = "tenant" AND t.status = "pending" AND t.owner_approved = 1`
+         FROM users t
+         JOIN users o ON t.owner_id = o.id
+         WHERE t.role = 'tenant' AND t.status = 'pending' AND t.owner_approved = 1
+         ORDER BY t.created_at DESC`
       );
 
       return res.status(200).json({
         homeowners: pendingHomeowners,
-        tenants: pendingTenants
+        tenants: pendingTenants,
       });
     } else if (role === 'homeowner') {
-      // Homeowner sees pending tenants linked to them who haven't received homeowner approval yet
-      const [pendingTenants] = await pool.query(
+      const { rows: pendingTenants } = await pool.query(
         `SELECT id, email, role, status, created_at,
                 full_name, nic_or_passport, phone_number, building_name, unit_number, vehicle_number, relationship_to_owner
-         FROM users 
-         WHERE role = "tenant" AND owner_id = ? AND status = "pending" AND owner_approved = 0`,
+         FROM users
+         WHERE role = 'tenant' AND owner_id = $1 AND status = 'pending' AND owner_approved = 0
+         ORDER BY created_at DESC`,
         [userId]
       );
 
@@ -207,7 +234,7 @@ const getPendingApprovals = async (req, res) => {
 // @route   POST /api/auth/approve
 // @access  Private (Admin / Staff / Homeowner)
 const approveUser = async (req, res) => {
-  const { userId, action } = req.body; // action: 'approve' or 'reject'
+  const { userId, action } = req.body;
   const { role: requesterRole, id: requesterId } = req.user;
 
   try {
@@ -215,8 +242,7 @@ const approveUser = async (req, res) => {
       return res.status(400).json({ message: 'User ID and valid action (approve/reject) are required.' });
     }
 
-    // Fetch the target user details
-    const [targetUsers] = await pool.query('SELECT * FROM users WHERE id = ?', [userId]);
+    const { rows: targetUsers } = await pool.query('SELECT * FROM users WHERE id = $1', [userId]);
     if (targetUsers.length === 0) {
       return res.status(404).json({ message: 'User not found.' });
     }
@@ -224,12 +250,18 @@ const approveUser = async (req, res) => {
     const targetUser = targetUsers[0];
 
     if (requesterRole === 'admin' || requesterRole === 'staff') {
-      // Admin/Staff can approve homeowners directly
+      // Enforce staff sub-role RBAC for approve vs reject
+      if (requesterRole === 'staff') {
+        const permKey = action === 'approve' ? 'canApprove' : 'canReject';
+        if (!hasStaffPermission(req.user, 'users', permKey)) {
+          return res.status(403).json({ message: `Forbidden. Your staff role does not have permission to ${action} registrations.` });
+        }
+      }
+
       if (targetUser.role === 'homeowner') {
         const finalStatus = action === 'approve' ? 'approved' : 'rejected';
-        await pool.query('UPDATE users SET status = ? WHERE id = ?', [finalStatus, userId]);
+        await pool.query('UPDATE users SET status = $1 WHERE id = $2', [finalStatus, userId]);
 
-        // Notify homeowner of admin decision (fire-and-forget)
         sendAdminApprovalEmail(targetUser, action).catch((err) =>
           console.error('[Email] Admin approval email failed:', err.message)
         );
@@ -237,15 +269,13 @@ const approveUser = async (req, res) => {
         return res.status(200).json({ message: `Homeowner has been ${finalStatus}.` });
       }
 
-      // Admin/Staff can approve tenants who have already been approved by their homeowner
       if (targetUser.role === 'tenant') {
-        if (targetUser.owner_approved !== 1) {
+        if (Number(targetUser.owner_approved) !== 1) {
           return res.status(400).json({ message: 'Tenant must be approved by their homeowner first.' });
         }
         const finalStatus = action === 'approve' ? 'approved' : 'rejected';
-        await pool.query('UPDATE users SET status = ? WHERE id = ?', [finalStatus, userId]);
+        await pool.query('UPDATE users SET status = $1 WHERE id = $2', [finalStatus, userId]);
 
-        // Notify tenant of admin decision (fire-and-forget)
         sendAdminApprovalEmail(targetUser, action).catch((err) =>
           console.error('[Email] Admin approval email failed:', err.message)
         );
@@ -255,28 +285,24 @@ const approveUser = async (req, res) => {
 
       return res.status(400).json({ message: 'Invalid role for approval.' });
     } else if (requesterRole === 'homeowner') {
-      // Homeowner can only approve tenants who are linked to them
       if (targetUser.role !== 'tenant') {
         return res.status(403).json({ message: 'Homeowners can only approve tenants.' });
       }
-
       if (targetUser.owner_id !== requesterId) {
         return res.status(403).json({ message: 'This tenant is not registered under your unit.' });
       }
 
       if (action === 'approve') {
-        await pool.query('UPDATE users SET owner_approved = 1 WHERE id = ?', [userId]);
+        await pool.query('UPDATE users SET owner_approved = 1 WHERE id = $1', [userId]);
 
-        // Notify tenant that homeowner approved (fire-and-forget)
         sendOwnerApprovalEmail(targetUser, 'approve').catch((err) =>
           console.error('[Email] Homeowner approval email failed:', err.message)
         );
 
         return res.status(200).json({ message: 'Tenant approved by Homeowner. Now pending Admin approval.' });
       } else {
-        await pool.query('UPDATE users SET status = "rejected" WHERE id = ?', [userId]);
+        await pool.query("UPDATE users SET status = 'rejected' WHERE id = $1", [userId]);
 
-        // Notify tenant that homeowner rejected (fire-and-forget)
         sendOwnerApprovalEmail(targetUser, 'reject').catch((err) =>
           console.error('[Email] Homeowner rejection email failed:', err.message)
         );
@@ -297,8 +323,8 @@ const approveUser = async (req, res) => {
 // @access  Public
 const getApprovedHomeowners = async (req, res) => {
   try {
-    const [homeowners] = await pool.query(
-      'SELECT id, email FROM users WHERE role = "homeowner" AND status = "approved"'
+    const { rows: homeowners } = await pool.query(
+      "SELECT id, email FROM users WHERE role = 'homeowner' AND status = 'approved' ORDER BY email ASC"
     );
     return res.status(200).json(homeowners);
   } catch (error) {
@@ -312,17 +338,17 @@ const getApprovedHomeowners = async (req, res) => {
 // @access  Public
 const getPublicAvailableUnits = async (req, res) => {
   try {
-    const [units] = await pool.query(
-      `SELECT id, block_name, floor_number, unit_number, type, status 
-       FROM units 
+    const { rows: units } = await pool.query(
+      `SELECT id, block_name, floor_number, unit_number, type, status
+       FROM units
        ORDER BY block_name ASC, floor_number ASC, unit_number ASC`
     );
 
-    const blocks = Array.from(new Set(units.map(u => u.block_name))).filter(Boolean);
+    const blocks = Array.from(new Set(units.map((u) => u.block_name))).filter(Boolean);
 
     return res.status(200).json({
       blocks: blocks.length > 0 ? blocks : ['Block A', 'Block B', 'Block C', 'Block D'],
-      units
+      units,
     });
   } catch (error) {
     console.error('Get available units error:', error);
@@ -334,146 +360,134 @@ const getPublicAvailableUnits = async (req, res) => {
 // @route   GET /api/auth/admin-dashboard-stats
 // @access  Private (Admin / Staff)
 const getAdminDashboardStats = async (req, res) => {
+  if (!['admin', 'staff'].includes(req.user.role)) {
+    return res.status(403).json({ message: 'Access denied.' });
+  }
+
   try {
-    // 1. Total units
-    const [totalUnitsRes] = await pool.query('SELECT COUNT(*) AS count FROM units');
-    const totalUnits = totalUnitsRes[0]?.count || 0;
+    const [
+      totalUnitsRes,
+      occupiedUnitsRes,
+      totalResidentsRes,
+      pendingApprovalsRes,
+      activeComplaintsRes,
+      emergencyComplaintsRes,
+      pendingBookingsRes,
+      overduePaymentsRes,
+      complaintSegRes,
+      bookingSegRes,
+      poolBookingsRes,
+      clubBookingsRes,
+      loungeBookingsRes,
+      recentComplaintsRes,
+      recentRegistrationsRes,
+      recentBillsRes,
+      recentNoticesRes,
+    ] = await Promise.all([
+      pool.query('SELECT COUNT(*)::int AS count FROM units'),
+      pool.query('SELECT COUNT(*)::int AS count FROM units WHERE owner_id IS NOT NULL OR tenant_id IS NOT NULL'),
+      pool.query("SELECT COUNT(*)::int AS count FROM users WHERE role IN ('homeowner', 'tenant') AND status = 'approved'"),
+      pool.query("SELECT COUNT(*)::int AS count FROM users WHERE role IN ('homeowner', 'tenant') AND status = 'pending'"),
+      pool.query("SELECT COUNT(*)::int AS count FROM complaints WHERE status IN ('pending', 'in_progress')"),
+      pool.query("SELECT COUNT(*)::int AS count FROM complaints WHERE priority = 'high' AND status IN ('pending', 'in_progress')"),
+      pool.query("SELECT COUNT(*)::int AS count FROM facility_reservations WHERE status = 'pending'"),
+      pool.query("SELECT COUNT(*)::int AS count FROM bills WHERE status = 'unpaid' AND due_date < CURRENT_DATE"),
+      pool.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE priority = 'high' AND status IN ('pending', 'in_progress'))::int AS emergency,
+          COUNT(*) FILTER (WHERE status = 'pending' AND priority != 'high')::int AS pending,
+          COUNT(*) FILTER (WHERE status = 'in_progress' AND priority != 'high')::int AS in_progress,
+          COUNT(*) FILTER (WHERE status = 'resolved')::int AS completed
+        FROM complaints
+      `),
+      pool.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE status = 'approved')::int AS approved,
+          COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
+          COUNT(*) FILTER (WHERE status = 'rejected')::int AS rejected
+        FROM facility_reservations
+      `),
+      pool.query("SELECT COUNT(*)::int AS count FROM facility_reservations WHERE facility_name = 'Swimming Pool Annex' AND status = 'approved'"),
+      pool.query("SELECT COUNT(*)::int AS count FROM facility_reservations WHERE facility_name = 'Clubhouse Hall' AND status = 'approved'"),
+      pool.query("SELECT COUNT(*)::int AS count FROM facility_reservations WHERE facility_name = 'Rooftop Lounge' AND status = 'approved'"),
+      pool.query(`
+        SELECT c.id, c.category, c.status, c.created_at, u.full_name, u.building_name, u.unit_number
+        FROM complaints c
+        JOIN users u ON c.user_id = u.id
+        ORDER BY c.created_at DESC LIMIT 3
+      `),
+      pool.query(`
+        SELECT id, email, role, created_at, status, full_name, building_name, unit_number
+        FROM users
+        WHERE role IN ('homeowner', 'tenant')
+        ORDER BY created_at DESC LIMIT 3
+      `),
+      pool.query(`
+        SELECT b.id, b.amount, b.description, b.status, b.created_at, u.block_name, u.unit_number
+        FROM bills b
+        JOIN units u ON b.unit_id = u.id
+        ORDER BY b.created_at DESC LIMIT 3
+      `),
+      pool.query(`
+        SELECT n.id, n.title, n.created_at, u.email AS author_email
+        FROM notices n
+        JOIN users u ON n.created_by = u.id
+        ORDER BY n.created_at DESC LIMIT 3
+      `),
+    ]);
 
-    // 2. Occupied units (owner or tenant allocated)
-    const [occupiedUnitsRes] = await pool.query('SELECT COUNT(*) AS count FROM units WHERE owner_id IS NOT NULL OR tenant_id IS NOT NULL');
-    const occupiedUnits = occupiedUnitsRes[0]?.count || 0;
-
-    // 3. Total Residents (approved homeowners and tenants)
-    const [totalResidentsRes] = await pool.query("SELECT COUNT(*) AS count FROM users WHERE role IN ('homeowner', 'tenant') AND status = 'approved'");
-    const totalResidents = totalResidentsRes[0]?.count || 0;
-
-    // 4. Pending user approvals (status pending for homeowners or tenants)
-    const [pendingApprovalsRes] = await pool.query("SELECT COUNT(*) AS count FROM users WHERE role IN ('homeowner', 'tenant') AND status = 'pending'");
-    const pendingUserApprovals = pendingApprovalsRes[0]?.count || 0;
-
-    // 5. Active complaints (status pending or in progress)
-    const [activeComplaintsRes] = await pool.query("SELECT COUNT(*) AS count FROM complaints WHERE status IN ('pending', 'in_progress')");
-    const activeComplaints = activeComplaintsRes[0]?.count || 0;
-
-    // 6. Emergency complaints (high priority and not resolved)
-    const [emergencyComplaintsRes] = await pool.query("SELECT COUNT(*) AS count FROM complaints WHERE priority = 'high' AND status IN ('pending', 'in_progress')");
-    const emergencyComplaints = emergencyComplaintsRes[0]?.count || 0;
-
-    // 7. Pending facility bookings
-    const [pendingBookingsRes] = await pool.query("SELECT COUNT(*) AS count FROM facility_reservations WHERE status = 'pending'");
-    const pendingFacilityBookings = pendingBookingsRes[0]?.count || 0;
-
-    // 8. Overdue payments (bills that are unpaid and due date has passed)
-    const [overduePaymentsRes] = await pool.query("SELECT COUNT(*) AS count FROM bills WHERE status = 'unpaid' AND due_date < CURDATE()");
-    const overduePayments = overduePaymentsRes[0]?.count || 0;
-
-    // 9. Complaint status segments
-    const [emergencyCountRes] = await pool.query("SELECT COUNT(*) AS count FROM complaints WHERE priority = 'high' AND status IN ('pending', 'in_progress')");
-    const [pendingCountRes] = await pool.query("SELECT COUNT(*) AS count FROM complaints WHERE status = 'pending' AND priority != 'high'");
-    const [inProgressCountRes] = await pool.query("SELECT COUNT(*) AS count FROM complaints WHERE status = 'in_progress' AND priority != 'high'");
-    const [completedCountRes] = await pool.query("SELECT COUNT(*) AS count FROM complaints WHERE status = 'resolved'");
-
-    const complaintStatus = {
-      emergency: emergencyCountRes[0]?.count || 0,
-      pending: pendingCountRes[0]?.count || 0,
-      inProgress: inProgressCountRes[0]?.count || 0,
-      completed: completedCountRes[0]?.count || 0
-    };
-
-    // 10. Facility booking status segments
-    const [bookingApprovedRes] = await pool.query("SELECT COUNT(*) AS count FROM facility_reservations WHERE status = 'approved'");
-    const [bookingPendingRes] = await pool.query("SELECT COUNT(*) AS count FROM facility_reservations WHERE status = 'pending'");
-    const [bookingRejectedRes] = await pool.query("SELECT COUNT(*) AS count FROM facility_reservations WHERE status = 'rejected'");
-
-    const bookingStatus = {
-      approved: bookingApprovedRes[0]?.count || 0,
-      pending: bookingPendingRes[0]?.count || 0,
-      rejected: bookingRejectedRes[0]?.count || 0
-    };
-
-    // 11. Facility usage overview percentages
-    const [poolBookings] = await pool.query("SELECT COUNT(*) AS count FROM facility_reservations WHERE facility_name = 'Swimming Pool Annex' AND status = 'approved'");
-    const [clubBookings] = await pool.query("SELECT COUNT(*) AS count FROM facility_reservations WHERE facility_name = 'Clubhouse Hall' AND status = 'approved'");
-    const [loungeBookings] = await pool.query("SELECT COUNT(*) AS count FROM facility_reservations WHERE facility_name = 'Rooftop Lounge' AND status = 'approved'");
+    const seg = complaintSegRes.rows[0] || {};
+    const bSeg = bookingSegRes.rows[0] || {};
 
     const facilityUsage = {
-      swimmingPool: Math.min(95, 45 + (poolBookings[0]?.count || 0) * 8),
-      gymnasium: Math.min(95, 62 + (loungeBookings[0]?.count || 0) * 3),
-      clubhouse: Math.min(95, 30 + (clubBookings[0]?.count || 0) * 10)
+      swimmingPool: Math.min(95, 45 + (poolBookingsRes.rows[0]?.count || 0) * 8),
+      gymnasium: Math.min(95, 62 + (loungeBookingsRes.rows[0]?.count || 0) * 3),
+      clubhouse: Math.min(95, 30 + (clubBookingsRes.rows[0]?.count || 0) * 10),
     };
-
-    // 12. Recent activities timeline log
-    const [recentComplaints] = await pool.query(`
-      SELECT c.id, c.category, c.status, c.created_at, u.full_name, u.building_name, u.unit_number 
-      FROM complaints c 
-      JOIN users u ON c.user_id = u.id 
-      ORDER BY c.created_at DESC LIMIT 3
-    `);
-
-    const [recentRegistrations] = await pool.query(`
-      SELECT id, email, role, created_at, status, full_name, building_name, unit_number 
-      FROM users 
-      WHERE role IN ('homeowner', 'tenant') 
-      ORDER BY created_at DESC LIMIT 3
-    `);
-
-    const [recentBills] = await pool.query(`
-      SELECT b.id, b.amount, b.description, b.status, b.created_at, u.block_name, u.unit_number 
-      FROM bills b 
-      JOIN units u ON b.unit_id = u.id 
-      ORDER BY b.created_at DESC LIMIT 3
-    `);
-
-    const [recentNotices] = await pool.query(`
-      SELECT n.id, n.title, n.created_at, u.email AS author_email 
-      FROM notices n 
-      JOIN users u ON n.created_by = u.id 
-      ORDER BY n.created_at DESC LIMIT 3
-    `);
 
     const activities = [];
 
-    recentComplaints.forEach((c) => {
+    recentComplaintsRes.rows.forEach((c) => {
       activities.push({
         id: `complaint_${c.id}`,
         title: `Complaint #${c.id}`,
         message: `${c.category} reported in Unit ${c.building_name || 'Block'}-${c.unit_number || '?'}`,
         badge: c.status === 'pending' ? 'NEW' : c.status.toUpperCase(),
         badgeType: c.status === 'pending' ? 'urgent' : c.status === 'in_progress' ? 'info' : 'success',
-        created_at: c.created_at
+        created_at: c.created_at,
       });
     });
 
-    recentRegistrations.forEach((r) => {
+    recentRegistrationsRes.rows.forEach((r) => {
       activities.push({
         id: `reg_${r.id}`,
-        title: `New Resident`,
+        title: 'New Resident',
         message: `${r.full_name || r.email} applied for Unit ${r.building_name || 'Block'}-${r.unit_number || '?'}`,
         badge: r.status === 'pending' ? 'APPROVAL' : 'SUCCESS',
         badgeType: r.status === 'pending' ? 'info' : 'success',
-        created_at: r.created_at
+        created_at: r.created_at,
       });
     });
 
-    recentBills.forEach((b) => {
+    recentBillsRes.rows.forEach((b) => {
       activities.push({
         id: `bill_${b.id}`,
         title: b.status === 'paid' ? 'Invoice Paid' : 'Invoice Generated',
-        message: `${b.description} paid for Unit ${b.block_name}-${b.unit_number}`,
+        message: `${b.description} ${b.status === 'paid' ? 'paid' : 'issued'} for Unit ${b.block_name}-${b.unit_number}`,
         badge: b.status === 'paid' ? 'SUCCESS' : 'PENDING',
         badgeType: b.status === 'paid' ? 'success' : 'info',
-        created_at: b.created_at
+        created_at: b.created_at,
       });
     });
 
-    recentNotices.forEach((n) => {
+    recentNoticesRes.rows.forEach((n) => {
       activities.push({
         id: `notice_${n.id}`,
-        title: `Notice Board`,
+        title: 'Notice Board',
         message: `${n.title} published by Admin`,
         badge: 'SYSTEM',
         badgeType: 'system',
-        created_at: n.created_at
+        created_at: n.created_at,
       });
     });
 
@@ -481,19 +495,28 @@ const getAdminDashboardStats = async (req, res) => {
 
     return res.status(200).json({
       metrics: {
-        totalUnits,
-        occupiedUnits,
-        totalResidents,
-        pendingUserApprovals,
-        activeComplaints,
-        emergencyComplaints,
-        pendingFacilityBookings,
-        overduePayments
+        totalUnits: totalUnitsRes.rows[0]?.count || 0,
+        occupiedUnits: occupiedUnitsRes.rows[0]?.count || 0,
+        totalResidents: totalResidentsRes.rows[0]?.count || 0,
+        pendingUserApprovals: pendingApprovalsRes.rows[0]?.count || 0,
+        activeComplaints: activeComplaintsRes.rows[0]?.count || 0,
+        emergencyComplaints: emergencyComplaintsRes.rows[0]?.count || 0,
+        pendingFacilityBookings: pendingBookingsRes.rows[0]?.count || 0,
+        overduePayments: overduePaymentsRes.rows[0]?.count || 0,
       },
-      complaintStatus,
-      bookingStatus,
+      complaintStatus: {
+        emergency: seg.emergency || 0,
+        pending: seg.pending || 0,
+        inProgress: seg.in_progress || 0,
+        completed: seg.completed || 0,
+      },
+      bookingStatus: {
+        approved: bSeg.approved || 0,
+        pending: bSeg.pending || 0,
+        rejected: bSeg.rejected || 0,
+      },
       facilityUsage,
-      activities: activities.slice(0, 5)
+      activities: activities.slice(0, 5),
     });
   } catch (error) {
     console.error('Get admin dashboard stats error:', error);
@@ -512,60 +535,61 @@ const getApprovedResidents = async (req, res) => {
 
   try {
     const { status, block, search, page = 1, limit = 10 } = req.query;
-    const offset = (parseInt(page) - 1) * parseInt(limit);
+    const parsedLimit = Math.max(1, Math.min(100, parseInt(limit, 10) || 10));
+    const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+    const offset = (parsedPage - 1) * parsedLimit;
 
-    let conditions = ['role IN ("homeowner", "tenant")'];
-    let params = [];
+    const conditions = ["u.role IN ('homeowner', 'tenant')"];
+    const params = [];
 
     if (status && status !== 'All' && status !== '') {
-      conditions.push('status = ?');
       params.push(status.toLowerCase());
+      conditions.push(`u.status = $${params.length}`);
     }
 
     if (block && block !== 'All' && block !== '') {
-      conditions.push('building_name = ?');
       params.push(block);
+      conditions.push(`u.building_name = $${params.length}`);
     }
 
     if (search && search.trim() !== '') {
-      conditions.push('(full_name LIKE ? OR email LIKE ? OR phone_number LIKE ?)');
-      const searchPattern = `%${search.trim()}%`;
-      params.push(searchPattern, searchPattern, searchPattern);
+      params.push(`%${search.trim()}%`);
+      const idx = params.length;
+      conditions.push(`(u.full_name ILIKE $${idx} OR u.email ILIKE $${idx} OR u.phone_number ILIKE $${idx})`);
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-    // Calculate total matches for pagination
-    const countQuery = `SELECT COUNT(*) AS count FROM users ${whereClause}`;
-    const [countRes] = await pool.query(countQuery, params);
+    const countQuery = `SELECT COUNT(*)::int AS count FROM users u ${whereClause}`;
+    const { rows: countRes } = await pool.query(countQuery, params);
     const totalMatch = countRes[0]?.count || 0;
 
-    // Fetch residents along with dynamic calculation of their unpaid bills sum
+    const limitIdx = params.length + 1;
+    const offsetIdx = params.length + 2;
     const selectQuery = `
-      SELECT 
+      SELECT
         u.id, u.email, u.role, u.status, u.created_at,
         u.full_name, u.nic_or_passport, u.phone_number, u.building_name, u.unit_number, u.vehicle_number,
         COALESCE(
-          (SELECT SUM(b.amount) 
-           FROM bills b 
-           JOIN units un ON b.unit_id = un.id 
+          (SELECT SUM(b.amount)
+           FROM bills b
+           JOIN units un ON b.unit_id = un.id
            WHERE (un.owner_id = u.id OR un.tenant_id = u.id) AND b.status = 'unpaid'),
           0
-        ) AS outstanding_amount
+        )::float AS outstanding_amount
       FROM users u
       ${whereClause}
       ORDER BY u.created_at DESC
-      LIMIT ? OFFSET ?
+      LIMIT $${limitIdx} OFFSET $${offsetIdx}
     `;
-    const [residents] = await pool.query(selectQuery, [...params, parseInt(limit), parseInt(offset)]);
+    const { rows: residents } = await pool.query(selectQuery, [...params, parsedLimit, offset]);
 
-    // Calculate metrics for summary cards
-    const [metricsRes] = await pool.query(`
-      SELECT 
-        COUNT(*) AS total,
-        SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS active,
-        SUM(CASE WHEN status = 'rejected' THEN 1 ELSE 0 END) AS vacated,
-        SUM(CASE WHEN created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY) THEN 1 ELSE 0 END) AS new_residents
+    const { rows: metricsRes } = await pool.query(`
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE status = 'approved')::int AS active,
+        COUNT(*) FILTER (WHERE status = 'rejected')::int AS vacated,
+        COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '30 days')::int AS new_residents
       FROM users
       WHERE role IN ('homeowner', 'tenant')
     `);
@@ -574,13 +598,13 @@ const getApprovedResidents = async (req, res) => {
       total: metricsRes[0]?.total || 0,
       active: metricsRes[0]?.active || 0,
       vacated: metricsRes[0]?.vacated || 0,
-      new_residents: metricsRes[0]?.new_residents || 0
+      new_residents: metricsRes[0]?.new_residents || 0,
     };
 
     return res.status(200).json({
       residents,
       total: totalMatch,
-      metrics: summaryMetrics
+      metrics: summaryMetrics,
     });
   } catch (error) {
     console.error('Get residents error:', error);
@@ -595,127 +619,92 @@ const getResidentDashboardStats = async (req, res) => {
   const userId = req.user.id;
 
   try {
-    // 1. Pending complaints count
-    const [pendingComplaintsRes] = await pool.query(
-      "SELECT COUNT(*) AS count FROM complaints WHERE user_id = ? AND status IN ('pending', 'in_progress')",
-      [userId]
-    );
-    const pendingComplaints = pendingComplaintsRes[0]?.count || 0;
-
-    // 2. Urgent complaints count
-    const [urgentComplaintsRes] = await pool.query(
-      "SELECT COUNT(*) AS count FROM complaints WHERE user_id = ? AND priority = 'high' AND status IN ('pending', 'in_progress')",
-      [userId]
-    );
-    const urgentComplaints = urgentComplaintsRes[0]?.count || 0;
-
-    // 3. Upcoming bookings count
-    const [upcomingBookingsRes] = await pool.query(
-      "SELECT COUNT(*) AS count FROM facility_reservations WHERE user_id = ? AND status = 'approved' AND date >= CURDATE()",
-      [userId]
-    );
-    const upcomingBookings = upcomingBookingsRes[0]?.count || 0;
-
-    // 4. Next booking details
-    const [nextBookingRes] = await pool.query(
-      "SELECT facility_name, date FROM facility_reservations WHERE user_id = ? AND status = 'approved' AND date >= CURDATE() ORDER BY date ASC LIMIT 1",
-      [userId]
-    );
-    const nextBooking = nextBookingRes[0] || null;
-
-    // 5. Pending payments sum
-    const [pendingPaymentsRes] = await pool.query(
-      `SELECT SUM(b.amount) AS total FROM bills b 
-       JOIN units u ON b.unit_id = u.id 
-       WHERE (u.owner_id = ? OR u.tenant_id = ?) AND b.status = 'unpaid'`,
-      [userId, userId]
-    );
-    const pendingPayments = pendingPaymentsRes[0]?.total || 0;
-
-    // 6. Next payment due date
-    const [nextPaymentDueRes] = await pool.query(
-      `SELECT b.due_date FROM bills b 
-       JOIN units u ON b.unit_id = u.id 
-       WHERE (u.owner_id = ? OR u.tenant_id = ?) AND b.status = 'unpaid' 
-       ORDER BY b.due_date ASC LIMIT 1`,
-      [userId, userId]
-    );
-    const nextPaymentDue = nextPaymentDueRes[0]?.due_date || null;
-
-    // 7. Active notices count
-    const [activeNoticesRes] = await pool.query("SELECT COUNT(*) AS count FROM notices");
-    const activeNotices = activeNoticesRes[0]?.count || 0;
-
-    // 8. Latest notices (3)
-    const [latestNotices] = await pool.query(
-      `SELECT n.*, u.email AS author_email FROM notices n 
-       JOIN users u ON n.created_by = u.id 
-       ORDER BY n.created_at DESC LIMIT 3`
-    );
-
-    // 9. My complaints (3)
-    const [myComplaints] = await pool.query(
-      "SELECT * FROM complaints WHERE user_id = ? ORDER BY created_at DESC LIMIT 3",
-      [userId]
-    );
-
-    // 10. My bills (5)
-    const [myBills] = await pool.query(
-      `SELECT b.*, u.block_name, u.unit_number FROM bills b 
-       JOIN units u ON b.unit_id = u.id 
-       WHERE (u.owner_id = ? OR u.tenant_id = ?) 
-       ORDER BY b.due_date DESC LIMIT 5`,
-      [userId, userId]
-    );
-
-    // 11. Compile timeline activities
-    const [userComplaints] = await pool.query(
-      "SELECT id, category, created_at, status FROM complaints WHERE user_id = ? ORDER BY created_at DESC LIMIT 3",
-      [userId]
-    );
-
-    const [userBookings] = await pool.query(
-      "SELECT id, facility_name, date, status, created_at FROM facility_reservations WHERE user_id = ? ORDER BY created_at DESC LIMIT 3",
-      [userId]
-    );
-
-    const [userPayments] = await pool.query(
-      `SELECT b.id, b.amount, b.description, b.status, b.created_at FROM bills b 
-       JOIN units u ON b.unit_id = u.id 
-       WHERE (u.owner_id = ? OR u.tenant_id = ?) 
-       ORDER BY b.created_at DESC LIMIT 3`,
-      [userId, userId]
-    );
+    const [
+      pendingComplaintsRes,
+      urgentComplaintsRes,
+      upcomingBookingsRes,
+      nextBookingRes,
+      pendingPaymentsRes,
+      nextPaymentDueRes,
+      activeNoticesRes,
+      latestNoticesRes,
+      myComplaintsRes,
+      myBillsRes,
+      userComplaintsRes,
+      userBookingsRes,
+      userPaymentsRes,
+    ] = await Promise.all([
+      pool.query("SELECT COUNT(*)::int AS count FROM complaints WHERE user_id = $1 AND status IN ('pending', 'in_progress')", [userId]),
+      pool.query("SELECT COUNT(*)::int AS count FROM complaints WHERE user_id = $1 AND priority = 'high' AND status IN ('pending', 'in_progress')", [userId]),
+      pool.query("SELECT COUNT(*)::int AS count FROM facility_reservations WHERE user_id = $1 AND status = 'approved' AND date >= CURRENT_DATE", [userId]),
+      pool.query("SELECT facility_name, date FROM facility_reservations WHERE user_id = $1 AND status = 'approved' AND date >= CURRENT_DATE ORDER BY date ASC LIMIT 1", [userId]),
+      pool.query(
+        `SELECT COALESCE(SUM(b.amount), 0)::float AS total FROM bills b
+         JOIN units u ON b.unit_id = u.id
+         WHERE (u.owner_id = $1 OR u.tenant_id = $1) AND b.status = 'unpaid'`,
+        [userId]
+      ),
+      pool.query(
+        `SELECT b.due_date FROM bills b
+         JOIN units u ON b.unit_id = u.id
+         WHERE (u.owner_id = $1 OR u.tenant_id = $1) AND b.status = 'unpaid'
+         ORDER BY b.due_date ASC LIMIT 1`,
+        [userId]
+      ),
+      pool.query('SELECT COUNT(*)::int AS count FROM notices'),
+      pool.query(
+        `SELECT n.*, u.email AS author_email FROM notices n
+         JOIN users u ON n.created_by = u.id
+         ORDER BY n.created_at DESC LIMIT 3`
+      ),
+      pool.query('SELECT * FROM complaints WHERE user_id = $1 ORDER BY created_at DESC LIMIT 3', [userId]),
+      pool.query(
+        `SELECT b.*, u.block_name, u.unit_number FROM bills b
+         JOIN units u ON b.unit_id = u.id
+         WHERE (u.owner_id = $1 OR u.tenant_id = $1)
+         ORDER BY b.due_date DESC LIMIT 5`,
+        [userId]
+      ),
+      pool.query('SELECT id, category, created_at, status FROM complaints WHERE user_id = $1 ORDER BY created_at DESC LIMIT 3', [userId]),
+      pool.query('SELECT id, facility_name, date, status, created_at FROM facility_reservations WHERE user_id = $1 ORDER BY created_at DESC LIMIT 3', [userId]),
+      pool.query(
+        `SELECT b.id, b.amount, b.description, b.status, b.created_at FROM bills b
+         JOIN units u ON b.unit_id = u.id
+         WHERE (u.owner_id = $1 OR u.tenant_id = $1)
+         ORDER BY b.created_at DESC LIMIT 3`,
+        [userId]
+      ),
+    ]);
 
     const activities = [];
 
-    userComplaints.forEach((c) => {
+    userComplaintsRes.rows.forEach((c) => {
       activities.push({
         id: `complaint_${c.id}`,
         title: 'Complaint submitted',
         message: `${c.category} request submitted (Status: ${c.status})`,
         created_at: c.created_at,
-        type: 'complaint'
+        type: 'complaint',
       });
     });
 
-    userBookings.forEach((b) => {
+    userBookingsRes.rows.forEach((b) => {
       activities.push({
         id: `booking_${b.id}`,
         title: b.status === 'approved' ? 'Booking confirmed' : 'Booking requested',
         message: `${b.facility_name} reserved for ${new Date(b.date).toLocaleDateString()} (${b.status})`,
         created_at: b.created_at,
-        type: 'booking'
+        type: 'booking',
       });
     });
 
-    userPayments.forEach((p) => {
+    userPaymentsRes.rows.forEach((p) => {
       activities.push({
         id: `payment_${p.id}`,
         title: p.status === 'paid' ? 'Invoice paid' : 'Invoice generated',
         message: `${p.description} - $${p.amount} (${p.status})`,
         created_at: p.created_at,
-        type: 'payment'
+        type: 'payment',
       });
     });
 
@@ -723,18 +712,18 @@ const getResidentDashboardStats = async (req, res) => {
 
     return res.status(200).json({
       metrics: {
-        pendingComplaints,
-        urgentComplaints,
-        upcomingBookings,
-        pendingPayments,
-        activeNotices,
-        nextBooking,
-        nextPaymentDue
+        pendingComplaints: pendingComplaintsRes.rows[0]?.count || 0,
+        urgentComplaints: urgentComplaintsRes.rows[0]?.count || 0,
+        upcomingBookings: upcomingBookingsRes.rows[0]?.count || 0,
+        pendingPayments: pendingPaymentsRes.rows[0]?.total || 0,
+        activeNotices: activeNoticesRes.rows[0]?.count || 0,
+        nextBooking: nextBookingRes.rows[0] || null,
+        nextPaymentDue: nextPaymentDueRes.rows[0]?.due_date || null,
       },
-      latestNotices,
-      myComplaints,
-      myBills,
-      activities: activities.slice(0, 5)
+      latestNotices: latestNoticesRes.rows,
+      myComplaints: myComplaintsRes.rows,
+      myBills: myBillsRes.rows,
+      activities: activities.slice(0, 5),
     });
   } catch (error) {
     console.error('Get resident dashboard stats error:', error);
@@ -742,7 +731,7 @@ const getResidentDashboardStats = async (req, res) => {
   }
 };
 
-// @desc    Update resident profile details
+// @desc    Update own profile details
 // @route   PUT /api/auth/profile
 // @access  Private (All Roles)
 const updateProfile = async (req, res) => {
@@ -751,7 +740,7 @@ const updateProfile = async (req, res) => {
 
   try {
     await pool.query(
-      'UPDATE users SET full_name = ?, phone_number = ?, vehicle_number = ? WHERE id = ?',
+      'UPDATE users SET full_name = $1, phone_number = $2, vehicle_number = $3 WHERE id = $4',
       [full_name || null, phone_number || null, vehicle_number || null, userId]
     );
 
@@ -773,66 +762,67 @@ const getAllUsers = async (req, res) => {
 
   try {
     const { role, status, search, page = 1, limit = 10 } = req.query;
-    const offset = (parseInt(page) - 1) * parseInt(limit);
+    const parsedLimit = Math.max(1, Math.min(100, parseInt(limit, 10) || 10));
+    const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+    const offset = (parsedPage - 1) * parsedLimit;
 
-    let conditions = [];
-    let params = [];
+    const conditions = [];
+    const params = [];
 
     if (role && role !== 'All' && role !== '') {
-      conditions.push('role = ?');
       params.push(role.toLowerCase());
+      conditions.push(`role = $${params.length}`);
     }
 
     if (status && status !== 'All' && status !== '') {
       let mappedStatus = status.toLowerCase();
       if (mappedStatus === 'active') mappedStatus = 'approved';
-      conditions.push('status = ?');
       params.push(mappedStatus);
+      conditions.push(`status = $${params.length}`);
     }
 
     if (search && search.trim() !== '') {
-      conditions.push('(full_name LIKE ? OR email LIKE ? OR unit_number LIKE ?)');
-      const searchPattern = `%${search.trim()}%`;
-      params.push(searchPattern, searchPattern, searchPattern);
+      params.push(`%${search.trim()}%`);
+      const idx = params.length;
+      conditions.push(`(full_name ILIKE $${idx} OR email ILIKE $${idx} OR unit_number ILIKE $${idx})`);
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
-    // Count total matches
-    const countQuery = `SELECT COUNT(*) AS count FROM users ${whereClause}`;
-    const [countRes] = await pool.query(countQuery, params);
+    const { rows: countRes } = await pool.query(`SELECT COUNT(*)::int AS count FROM users ${whereClause}`, params);
     const totalMatch = countRes[0]?.count || 0;
 
-    // Fetch users
-    const selectQuery = `
-      SELECT id, email, role, sub_role, status, created_at, full_name, nic_or_passport, phone_number, building_name, unit_number, vehicle_number 
-      FROM users 
-      ${whereClause} 
-      ORDER BY created_at DESC 
-      LIMIT ? OFFSET ?
-    `;
-    const [users] = await pool.query(selectQuery, [...params, parseInt(limit), parseInt(offset)]);
+    const limitIdx = params.length + 1;
+    const offsetIdx = params.length + 2;
+    const { rows: users } = await pool.query(
+      `SELECT id, email, role, sub_role, status, created_at, full_name, nic_or_passport, phone_number, building_name, unit_number, vehicle_number
+       FROM users
+       ${whereClause}
+       ORDER BY created_at DESC
+       LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+      [...params, parsedLimit, offset]
+    );
 
-    // Calculate overall system-wide metrics for the header cards
-    const [metricsRes] = await pool.query(`
-      SELECT 
-        COUNT(*) AS total,
-        SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS active,
-        SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
-        SUM(CASE WHEN status = 'suspended' THEN 1 ELSE 0 END) AS suspended
+    const { rows: metricsRes } = await pool.query(`
+      SELECT
+        COUNT(*)::int AS total,
+        COUNT(*) FILTER (WHERE status = 'approved')::int AS active,
+        COUNT(*) FILTER (WHERE status = 'pending')::int AS pending,
+        COUNT(*) FILTER (WHERE status = 'suspended')::int AS suspended
       FROM users
     `);
+
     const systemMetrics = {
       total: metricsRes[0]?.total || 0,
       active: metricsRes[0]?.active || 0,
       pending: metricsRes[0]?.pending || 0,
-      suspended: metricsRes[0]?.suspended || 0
+      suspended: metricsRes[0]?.suspended || 0,
     };
 
     return res.status(200).json({
       users,
       total: totalMatch,
-      metrics: systemMetrics
+      metrics: systemMetrics,
     });
   } catch (error) {
     console.error('Get all users error:', error);
@@ -840,13 +830,13 @@ const getAllUsers = async (req, res) => {
   }
 };
 
-// @desc    Admin direct create user
+// @desc    Admin or permitted Staff create user
 // @route   POST /api/auth/users
-// @access  Private (Admin only)
+// @access  Private (Admin / Staff with users.add)
 const adminCreateUser = async (req, res) => {
   const { role: requesterRole } = req.user;
-  if (requesterRole !== 'admin') {
-    return res.status(403).json({ message: 'Access denied. Admin only.' });
+  if (requesterRole !== 'admin' && !hasStaffPermission(req.user, 'users', 'add')) {
+    return res.status(403).json({ message: 'Access denied.' });
   }
 
   const { email, password, role, status, full_name, phone_number, building_name, unit_number, vehicle_number, sub_role } = req.body;
@@ -856,19 +846,44 @@ const adminCreateUser = async (req, res) => {
       return res.status(400).json({ message: 'Email, password, and role are required.' });
     }
 
-    // Check if user already exists
-    const [existing] = await pool.query('SELECT id FROM users WHERE email = ?', [email]);
+    if (!['admin', 'staff', 'maintenance', 'homeowner', 'tenant'].includes(role)) {
+      return res.status(400).json({ message: 'Invalid role specified.' });
+    }
+
+    // Staff cannot create Admin accounts
+    if (requesterRole !== 'admin' && role === 'admin') {
+      return res.status(403).json({ message: 'Forbidden. Staff members cannot create Administrator accounts.' });
+    }
+
+    if (password.length < 6) {
+      return res.status(400).json({ message: 'Password must be at least 6 characters long.' });
+    }
+
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const { rows: existing } = await pool.query('SELECT id FROM users WHERE LOWER(email) = $1', [normalizedEmail]);
     if (existing.length > 0) {
       return res.status(400).json({ message: 'User with this email already exists.' });
     }
 
     const passwordHash = await bcrypt.hash(password, 10);
-    const userStatus = status || 'approved'; // Default to active/approved for admin creation
+    const userStatus = ['pending', 'approved', 'rejected', 'suspended'].includes(status) ? status : 'approved';
+    const finalSubRole = role === 'staff' ? normalizeSubRole(sub_role) : null;
 
     await pool.query(
-      `INSERT INTO users (email, password_hash, role, sub_role, status, full_name, phone_number, building_name, unit_number, vehicle_number) 
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [email, passwordHash, role, (role === 'staff' ? (sub_role || null) : null), userStatus, full_name || null, phone_number || null, building_name || null, unit_number || null, vehicle_number || null]
+      `INSERT INTO users (email, password_hash, role, sub_role, status, full_name, phone_number, building_name, unit_number, vehicle_number)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      [
+        normalizedEmail,
+        passwordHash,
+        role,
+        finalSubRole,
+        userStatus,
+        full_name || null,
+        phone_number || null,
+        building_name || null,
+        unit_number || null,
+        vehicle_number || null,
+      ]
     );
 
     return res.status(201).json({ message: 'User created successfully.' });
@@ -880,10 +895,10 @@ const adminCreateUser = async (req, res) => {
 
 // @desc    Update user status (Approve, Suspend, etc.)
 // @route   PUT /api/auth/users/:id/status
-// @access  Private (Admin / Staff)
+// @access  Private (Admin / Senior Manager)
 const updateUserStatus = async (req, res) => {
   const { role: requesterRole } = req.user;
-  if (requesterRole !== 'admin' && requesterRole !== 'staff') {
+  if (requesterRole !== 'admin' && !hasStaffPermission(req.user, 'users', 'edit')) {
     return res.status(403).json({ message: 'Access denied.' });
   }
 
@@ -895,12 +910,16 @@ const updateUserStatus = async (req, res) => {
       return res.status(400).json({ message: 'Valid status is required.' });
     }
 
-    const [target] = await pool.query('SELECT id FROM users WHERE id = ?', [id]);
+    const { rows: target } = await pool.query('SELECT id, role FROM users WHERE id = $1', [id]);
     if (target.length === 0) {
       return res.status(404).json({ message: 'User not found.' });
     }
 
-    await pool.query('UPDATE users SET status = ? WHERE id = ?', [status, id]);
+    if (requesterRole !== 'admin' && target[0].role === 'admin') {
+      return res.status(403).json({ message: 'Forbidden. Staff cannot change an Administrator status.' });
+    }
+
+    await pool.query('UPDATE users SET status = $1 WHERE id = $2', [status, id]);
     return res.status(200).json({ message: `User status updated to ${status}.` });
   } catch (error) {
     console.error('Update user status error:', error);
@@ -920,12 +939,16 @@ const deleteUser = async (req, res) => {
   const { id } = req.params;
 
   try {
-    const [target] = await pool.query('SELECT id FROM users WHERE id = ?', [id]);
+    if (parseInt(id, 10) === req.user.id) {
+      return res.status(400).json({ message: 'Cannot delete your own administrator account.' });
+    }
+
+    const { rows: target } = await pool.query('SELECT id FROM users WHERE id = $1', [id]);
     if (target.length === 0) {
       return res.status(404).json({ message: 'User not found.' });
     }
 
-    await pool.query('DELETE FROM users WHERE id = ?', [id]);
+    await pool.query('DELETE FROM users WHERE id = $1', [id]);
     return res.status(200).json({ message: 'User deleted successfully.' });
   } catch (error) {
     console.error('Delete user error:', error);
@@ -933,67 +956,79 @@ const deleteUser = async (req, res) => {
   }
 };
 
-// @desc    Admin edit/update user details
+// @desc    Admin / Senior Manager edit/update user details
 // @route   PUT /api/auth/users/:id
-// @access  Private (Admin / Staff)
+// @access  Private (Admin / Senior Manager)
 const adminUpdateUser = async (req, res) => {
   const { role: requesterRole } = req.user;
-  if (requesterRole !== 'admin' && requesterRole !== 'staff') {
+  if (requesterRole !== 'admin' && !hasStaffPermission(req.user, 'users', 'edit')) {
     return res.status(403).json({ message: 'Access denied.' });
   }
 
   const { id } = req.params;
-  const { 
-    full_name, 
-    email, 
-    role, 
-    status, 
-    building_name, 
-    unit_number, 
-    phone_number, 
-    vehicle_number, 
+  const {
+    full_name,
+    email,
+    role,
+    status,
+    building_name,
+    unit_number,
+    phone_number,
+    vehicle_number,
     nic_or_passport,
-    sub_role
+    sub_role,
   } = req.body;
 
   try {
-    const [target] = await pool.query('SELECT id FROM users WHERE id = ?', [id]);
+    const { rows: target } = await pool.query('SELECT id, role FROM users WHERE id = $1', [id]);
     if (target.length === 0) {
       return res.status(404).json({ message: 'User not found.' });
     }
 
+    if (requesterRole !== 'admin' && (target[0].role === 'admin' || role === 'admin')) {
+      return res.status(403).json({ message: 'Forbidden. Staff cannot modify or promote Administrator accounts.' });
+    }
+
+    let normalizedEmail = null;
     if (email) {
-      const [existing] = await pool.query('SELECT id FROM users WHERE email = ? AND id != ?', [email, id]);
+      normalizedEmail = String(email).trim().toLowerCase();
+      const { rows: existing } = await pool.query(
+        'SELECT id FROM users WHERE LOWER(email) = $1 AND id != $2',
+        [normalizedEmail, id]
+      );
       if (existing.length > 0) {
         return res.status(400).json({ message: 'Email address is already in use.' });
       }
     }
 
+    const effectiveRole = role || target[0].role;
+    const finalSubRole = effectiveRole === 'staff' ? normalizeSubRole(sub_role) : null;
+
     await pool.query(
-      `UPDATE users SET 
-        full_name = ?, 
-        email = COALESCE(?, email), 
-        role = COALESCE(?, role), 
-        sub_role = ?,
-        status = COALESCE(?, status), 
-        building_name = ?, 
-        unit_number = ?, 
-        phone_number = ?, 
-        vehicle_number = ?, 
-        nic_or_passport = ? 
-       WHERE id = ?`,
+      `UPDATE users SET
+        full_name = $1,
+        email = COALESCE($2, email),
+        role = COALESCE($3, role),
+        sub_role = $4,
+        status = COALESCE($5, status),
+        building_name = $6,
+        unit_number = $7,
+        phone_number = $8,
+        vehicle_number = $9,
+        nic_or_passport = $10
+       WHERE id = $11`,
       [
         full_name !== undefined ? full_name : null,
-        email || null,
+        normalizedEmail,
         role || null,
-        sub_role !== undefined ? (sub_role || null) : null,
+        finalSubRole,
         status || null,
         building_name !== undefined ? building_name : null,
         unit_number !== undefined ? unit_number : null,
         phone_number !== undefined ? phone_number : null,
         vehicle_number !== undefined ? vehicle_number : null,
         nic_or_passport !== undefined ? nic_or_passport : null,
-        id
+        id,
       ]
     );
 
@@ -1004,26 +1039,42 @@ const adminUpdateUser = async (req, res) => {
   }
 };
 
-// @desc    Retrieve list of seed accounts with test credentials
+// @desc    Retrieve list of seed accounts with test credentials (DEV ONLY)
 // @route   GET /api/auth/credentials
-// @access  Public
+// @access  Disabled in production unless ENABLE_DEMO_CREDENTIALS=true
 const getTestCredentials = async (req, res) => {
+  const isProd = process.env.NODE_ENV === 'production';
+  const allowDemo = process.env.ENABLE_DEMO_CREDENTIALS === 'true';
+
+  if (isProd && !allowDemo) {
+    return res.status(403).json({
+      success: false,
+      message: 'Demo credentials endpoint is disabled in production.',
+    });
+  }
+
   try {
-    const [users] = await pool.query(
+    const { rows: users } = await pool.query(
       `SELECT id, email, role, sub_role, status, full_name, building_name, unit_number, phone_number, nic_or_passport, vehicle_number, relationship_to_owner
        FROM users
-       ORDER BY FIELD(role, 'admin', 'staff', 'maintenance', 'homeowner', 'tenant'), email ASC`
+       ORDER BY CASE role
+         WHEN 'admin' THEN 1
+         WHEN 'staff' THEN 2
+         WHEN 'maintenance' THEN 3
+         WHEN 'homeowner' THEN 4
+         WHEN 'tenant' THEN 5
+         ELSE 6
+       END, email ASC`
     );
 
-    // Map default passwords based on role/email
     const defaultPasswords = {
       'admin@apartment.com': 'AdminPass123!',
       'staff@apartment.com': 'StaffPass123!',
       'maintenance@apartment.com': 'MaintenancePass123!',
-      'homeowner@apartment.com': 'OwnerPass123!'
+      'homeowner@apartment.com': 'OwnerPass123!',
     };
 
-    const formattedUsers = users.map(u => {
+    const formattedUsers = users.map((u) => {
       let pass = defaultPasswords[u.email];
       if (!pass) {
         if (u.role === 'admin') pass = 'AdminPass123!';
@@ -1035,14 +1086,14 @@ const getTestCredentials = async (req, res) => {
       }
       return {
         ...u,
-        default_password: pass
+        default_password: pass,
       };
     });
 
     return res.status(200).json({
       success: true,
       count: formattedUsers.length,
-      credentials: formattedUsers
+      credentials: formattedUsers,
     });
   } catch (error) {
     console.error('Get test credentials error:', error);
@@ -1066,6 +1117,5 @@ module.exports = {
   deleteUser,
   adminUpdateUser,
   getPublicAvailableUnits,
-  getTestCredentials
+  getTestCredentials,
 };
-
