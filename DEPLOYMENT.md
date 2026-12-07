@@ -18,7 +18,7 @@ Render Web Services use IPv4 outbound networking, whereas Supabase's direct conn
 
 **Use the Supabase Supavisor Session Pooler** for persistent Express/Node.js servers:
 
-- **Host:** `aws-0-<region>.pooler.supabase.com` (for this project: `aws-0-ap-northeast-1.pooler.supabase.com`)
+- **Host:** `aws-0-<region>.pooler.supabase.com` (for this project: `aws-0-ap-northeast-2.pooler.supabase.com`)
 - **Port:** `5432` (Session mode — supports `pg.Pool`, parameterized queries, and multi-statement transactions)
 - **User:** `postgres.<project_ref>`
 - **Database:** `postgres`
@@ -26,7 +26,7 @@ Render Web Services use IPv4 outbound networking, whereas Supabase's direct conn
 
 Example format:
 ```env
-DATABASE_URL=postgresql://postgres.<PROJECT_REF>:<URL_ENCODED_PASSWORD>@aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres
+DATABASE_URL=postgresql://postgres.<PROJECT_REF>:<URL_ENCODED_PASSWORD>@aws-0-ap-northeast-2.pooler.supabase.com:5432/postgres
 ```
 
 ---
