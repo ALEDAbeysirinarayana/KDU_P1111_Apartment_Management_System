@@ -53,7 +53,6 @@ const devOrigins =
     : ['http://localhost:5173', 'http://localhost:3000', 'http://localhost:4173'];
 
 const allowedOrigins = new Set([...devOrigins, ...configuredOrigins]);
-
 app.use(
   cors({
     origin: (origin, callback) => {
@@ -168,7 +167,7 @@ async function shutdown(signal) {
     // Force exit if connections hang beyond 10s
     setTimeout(() => process.exit(1), 10000).unref();
   } else {
-    await closePool().catch(() => {});
+    await closePool().catch(() => { });
     process.exit(0);
   }
 }
