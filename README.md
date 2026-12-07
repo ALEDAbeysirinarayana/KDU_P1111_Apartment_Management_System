@@ -314,7 +314,7 @@ cd KDU_P1111_Apartment_Management_System
 ```env
 NODE_ENV=development
 PORT=5000
-DATABASE_URL=postgresql://postgres.<PROJECT_REF>:<PASSWORD>@aws-0-ap-northeast-1.pooler.supabase.com:5432/postgres
+DATABASE_URL=postgresql://postgres.<PROJECT_REF>:<PASSWORD>@aws-0-ap-northeast-2.pooler.supabase.com:5432/postgres
 DB_SSL=true
 DB_SSL_REJECT_UNAUTHORIZED=false
 JWT_SECRET=your_secure_random_secret_key_min_32_chars
