@@ -169,13 +169,56 @@ async function runTests() {
       assert.strictEqual(res.body.database, 'connected');
     });
 
-    await test('CORS allows configured frontend origin and blocks unknown origins', async () => {
+    await test('CORS allows local dev + production Vercel origin, handles OPTIONS preflight before auth, and blocks unknown origins', async () => {
+      const prodOrigin = 'https://kdu-p1111-apartment-management-syst.vercel.app';
+
       const okRes = await request('GET', '/api/health', null, null, { Origin: 'http://localhost:5173' });
       assert.strictEqual(okRes.status, 200);
       assert.strictEqual(okRes.headers['access-control-allow-origin'], 'http://localhost:5173');
 
-      const badRes = await request('GET', '/api/health', null, null, { Origin: 'https://evil-attacker.example.com' });
+      // Preflight OPTIONS on login endpoint
+      const preflightLogin = await request('OPTIONS', '/api/auth/login', null, null, {
+        Origin: prodOrigin,
+        'Access-Control-Request-Method': 'POST',
+        'Access-Control-Request-Headers': 'Content-Type, Authorization',
+      });
+      assert.strictEqual(preflightLogin.status, 204);
+      assert.strictEqual(preflightLogin.headers['access-control-allow-origin'], prodOrigin);
+      assert.strictEqual(preflightLogin.headers['access-control-allow-credentials'], 'true');
+      assert(
+        (preflightLogin.headers['access-control-allow-methods'] || '').includes('POST'),
+        'Expected POST in Access-Control-Allow-Methods'
+      );
+
+      // Preflight OPTIONS on protected route without Authorization header (must succeed before verifyToken)
+      const preflightProtected = await request('OPTIONS', '/api/bills', null, null, {
+        Origin: prodOrigin,
+        'Access-Control-Request-Method': 'GET',
+        'Access-Control-Request-Headers': 'Authorization',
+      });
+      assert.strictEqual(preflightProtected.status, 204);
+      assert.strictEqual(preflightProtected.headers['access-control-allow-origin'], prodOrigin);
+
+      // Actual POST /api/auth/login with production Vercel Origin
+      const prodLogin = await request(
+        'POST',
+        '/api/auth/login',
+        { email: 'admin@apartment.com', password: 'AdminPass123!' },
+        null,
+        { Origin: prodOrigin }
+      );
+      assert.strictEqual(prodLogin.status, 200);
+      assert.strictEqual(prodLogin.headers['access-control-allow-origin'], prodOrigin);
+      assert.strictEqual(prodLogin.headers['access-control-allow-credentials'], 'true');
+      assert(prodLogin.body.token, 'Expected JWT token on production origin login');
+
+      // Unknown origin must be rejected without ACAO header
+      const badRes = await request('OPTIONS', '/api/auth/login', null, null, {
+        Origin: 'https://evil-attacker.example.com',
+        'Access-Control-Request-Method': 'POST',
+      });
       assert.strictEqual(badRes.status, 403);
+      assert.strictEqual(badRes.headers['access-control-allow-origin'], undefined);
     });
 
     await test('Demo credentials endpoint is disabled when NODE_ENV=production', async () => {

@@ -420,8 +420,8 @@ export default function ResidentDashboard() {
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
                   className={`w-full py-2 px-3 rounded-lg flex items-center gap-3 text-xs font-bold transition-all duration-150 text-left ${isActive
-                      ? 'bg-[#133fbd] text-white shadow-md shadow-blue-900/10'
-                      : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                    ? 'bg-[#133fbd] text-white shadow-md shadow-blue-900/10'
+                    : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800'
                     }`}
                 >
                   <Icon className={`w-4.5 h-4.5 ${isActive ? 'text-white' : 'text-slate-400'}`} />
@@ -714,16 +714,16 @@ export default function ResidentDashboard() {
                               <td className="py-2.5 font-medium">{c.category}</td>
                               <td className="py-2.5">
                                 <span className={`font-bold text-[10px] flex items-center gap-1 ${c.priority === 'high' ? 'text-blue-600' :
-                                    c.priority === 'medium' ? 'text-red-500' :
-                                      'text-slate-500'
+                                  c.priority === 'medium' ? 'text-red-500' :
+                                    'text-slate-500'
                                   }`}>
                                   <span>•</span> {c.priority === 'high' ? 'High' : c.priority === 'medium' ? 'Emergency' : 'Normal'}
                                 </span>
                               </td>
                               <td className="py-2.5">
                                 <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase ${c.status === 'resolved' ? 'bg-emerald-50 text-emerald-700' :
-                                    c.status === 'in_progress' ? 'bg-blue-50 text-blue-700' :
-                                      'bg-red-55/10 text-red-500'
+                                  c.status === 'in_progress' ? 'bg-blue-50 text-blue-700' :
+                                    'bg-red-55/10 text-red-500'
                                   }`}>
                                   {c.status}
                                 </span>
@@ -859,8 +859,8 @@ export default function ResidentDashboard() {
                       residentStats.activities.map((act) => (
                         <div key={act.id} className="flex gap-3 relative">
                           <div className={`w-7 h-7 rounded-full border flex items-center justify-center shrink-0 ${act.type === 'complaint' ? 'bg-red-50 border-red-100 text-red-500' :
-                              act.type === 'booking' ? 'bg-blue-50 border-blue-100 text-blue-500' :
-                                'bg-emerald-50 border-emerald-100 text-emerald-500'
+                            act.type === 'booking' ? 'bg-blue-50 border-blue-100 text-blue-500' :
+                              'bg-emerald-50 border-emerald-100 text-emerald-500'
                             }`}>
                             {act.type === 'complaint' ? <Wrench className="w-3.5 h-3.5" /> :
                               act.type === 'booking' ? <Calendar className="w-3.5 h-3.5" /> :
@@ -904,8 +904,8 @@ export default function ResidentDashboard() {
                             <button
                               onClick={() => toggleRegisterEvent(e.id)}
                               className={`w-full py-1.5 text-[10px] font-bold rounded-lg cursor-pointer transition text-center ${isRegistered
-                                  ? 'bg-slate-200 hover:bg-slate-300 text-slate-600'
-                                  : 'bg-blue-600 hover:bg-blue-500 text-white'
+                                ? 'bg-slate-200 hover:bg-slate-300 text-slate-600'
+                                : 'bg-blue-600 hover:bg-blue-500 text-white'
                                 }`}
                             >
                               {isRegistered ? 'Unregister' : 'Register Now'}
@@ -1225,8 +1225,8 @@ export default function ResidentDashboard() {
 
                         {/* Emergency Checkbox */}
                         <label className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${complaintForm.is_emergency
-                            ? 'bg-red-50 border-red-200'
-                            : 'bg-slate-50 border-slate-200 hover:border-red-200 hover:bg-red-50/30'
+                          ? 'bg-red-50 border-red-200'
+                          : 'bg-slate-50 border-slate-200 hover:border-red-200 hover:bg-red-50/30'
                           }`}>
                           <input
                             type="checkbox"
@@ -1288,10 +1288,10 @@ export default function ResidentDashboard() {
                             <div key={step.key} className="flex gap-3">
                               <div className="flex flex-col items-center">
                                 <div className={`w-7 h-7 rounded-full border-2 flex items-center justify-center shrink-0 transition-all ${isDone
-                                    ? isActive
-                                      ? 'bg-blue-600 border-blue-600 shadow-md shadow-blue-200'
-                                      : 'bg-emerald-500 border-emerald-500'
-                                    : 'bg-white border-slate-200'
+                                  ? isActive
+                                    ? 'bg-blue-600 border-blue-600 shadow-md shadow-blue-200'
+                                    : 'bg-emerald-500 border-emerald-500'
+                                  : 'bg-white border-slate-200'
                                   }`}>
                                   {isDone && !isActive ? (
                                     <Check className="w-3.5 h-3.5 text-white" />
@@ -1506,8 +1506,8 @@ export default function ResidentDashboard() {
                             >
                               <span className="text-3xl mb-1">{facEmojis[i % facEmojis.length]}</span>
                               <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${fac.status === 'available' ? 'bg-emerald-500/80 text-white' :
-                                  fac.status === 'maintenance' ? 'bg-amber-500/80 text-white' :
-                                    'bg-red-500/80 text-white'
+                                fac.status === 'maintenance' ? 'bg-amber-500/80 text-white' :
+                                  'bg-red-500/80 text-white'
                                 }`}>
                                 {fac.status === 'available' ? '● Available' : fac.status === 'maintenance' ? '⚠ Maintenance' : '✕ Fully Booked'}
                               </span>
@@ -1522,8 +1522,8 @@ export default function ResidentDashboard() {
                                 }}
                                 disabled={fac.status !== 'available'}
                                 className={`mt-2 w-full py-1.5 text-[9px] font-bold rounded-lg transition cursor-pointer ${fac.status === 'available'
-                                    ? 'bg-[#133fbd] hover:bg-[#0f3299] text-white'
-                                    : 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                                  ? 'bg-[#133fbd] hover:bg-[#0f3299] text-white'
+                                  : 'bg-slate-100 text-slate-400 cursor-not-allowed'
                                   }`}
                               >
                                 Request Booking
@@ -1573,8 +1573,8 @@ export default function ResidentDashboard() {
                                   return (
                                     <td key={di} className="py-2 text-center">
                                       <span className={`inline-block w-7 h-5 rounded text-[7px] font-bold leading-5 ${slotStatus === 'booked' ? 'bg-red-100 text-red-600' :
-                                          slotStatus === 'pending' ? 'bg-amber-100 text-amber-600' :
-                                            'bg-emerald-100 text-emerald-600'
+                                        slotStatus === 'pending' ? 'bg-amber-100 text-amber-600' :
+                                          'bg-emerald-100 text-emerald-600'
                                         }`}>
                                         {slotStatus === 'booked' ? '✕' : slotStatus === 'pending' ? '◑' : '✓'}
                                       </span>
@@ -1792,8 +1792,8 @@ export default function ResidentDashboard() {
                               <div
                                 key={i}
                                 className={`rounded-lg p-2 text-center cursor-pointer transition ${isAvail
-                                    ? 'bg-emerald-50 border border-emerald-200 hover:bg-emerald-100'
-                                    : 'bg-red-50 border border-red-200'
+                                  ? 'bg-emerald-50 border border-emerald-200 hover:bg-emerald-100'
+                                  : 'bg-red-50 border border-red-200'
                                   }`}
                                 onClick={() => isAvail && setVisitorParkingForm(f => ({ ...f, slot_number: slot }))}
                               >
@@ -2042,7 +2042,7 @@ export default function ResidentDashboard() {
                           .map((item, i) => (
                             <div key={i} className="flex items-start gap-3 pb-3 border-b border-slate-50 last:border-0 last:pb-0">
                               <div className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${item.status === 'approved' ? 'bg-emerald-100' :
-                                  item.status === 'pending' ? 'bg-amber-100' : 'bg-red-100'
+                                item.status === 'pending' ? 'bg-amber-100' : 'bg-red-100'
                                 }`}>
                                 <span className="text-xs">
                                   {item.status === 'approved' ? '✓' : item.status === 'pending' ? '⏳' : '✕'}
@@ -2289,8 +2289,8 @@ export default function ResidentDashboard() {
                               key={f}
                               onClick={() => setBillStatusFilter(f)}
                               className={`px-2.5 py-1 text-[9px] font-bold rounded-lg cursor-pointer transition ${billStatusFilter === f
-                                  ? 'bg-[#133fbd] text-white'
-                                  : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                                ? 'bg-[#133fbd] text-white'
+                                : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
                                 }`}
                             >
                               {f}
@@ -2335,10 +2335,10 @@ export default function ResidentDashboard() {
                                     <td className="px-5 py-3.5 font-black text-slate-800">{fmt(bill.amount)}</td>
                                     <td className="px-5 py-3.5">
                                       <span className={`px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wider ${bill.status === 'paid'
-                                          ? 'bg-emerald-50 text-emerald-700'
-                                          : overdue
-                                            ? 'bg-red-50 text-red-700'
-                                            : 'bg-amber-50 text-amber-700'
+                                        ? 'bg-emerald-50 text-emerald-700'
+                                        : overdue
+                                          ? 'bg-red-50 text-red-700'
+                                          : 'bg-amber-50 text-amber-700'
                                         }`}>
                                         {bill.status === 'paid' ? 'PAID' : overdue ? 'OVD' : 'PND'}
                                       </span>
@@ -2615,8 +2615,8 @@ export default function ResidentDashboard() {
                             </p>
                           </div>
                           <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-bold uppercase ${p.status === 'approved' ? 'bg-emerald-50 text-emerald-700' :
-                              p.status === 'pending' ? 'bg-amber-50 text-amber-700' :
-                                'bg-red-50 text-red-700'
+                            p.status === 'pending' ? 'bg-amber-50 text-amber-700' :
+                              'bg-red-50 text-red-700'
                             }`}>
                             {p.status}
                           </span>

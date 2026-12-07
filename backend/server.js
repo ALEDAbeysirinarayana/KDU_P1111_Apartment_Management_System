@@ -42,6 +42,10 @@ function normalizeOrigin(value) {
   }
 }
 
+const productionOrigins = [
+  'https://kdu-p1111-apartment-management-syst.vercel.app',
+];
+
 const configuredOrigins = (process.env.FRONTEND_URL || '')
   .split(',')
   .map(normalizeOrigin)
@@ -52,29 +56,32 @@ const devOrigins =
     ? []
     : ['http://localhost:5173', 'http://localhost:3000', 'http://localhost:4173'];
 
-const allowedOrigins = new Set([...devOrigins, ...configuredOrigins]);
+const allowedOrigins = new Set([...productionOrigins, ...devOrigins, ...configuredOrigins]);
 
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      // Allow server-to-server / health checks / curl without Origin header
-      if (!origin) return callback(null, true);
-      const normalized = normalizeOrigin(origin);
-      if (allowedOrigins.has(normalized)) {
-        return callback(null, true);
-      }
-      console.warn(
-        `[CORS] Blocked origin: ${origin} | Allowed origins (${allowedOrigins.size}): ${[...allowedOrigins].join(', ') || '(none)'}`
-      );
-      const err = new Error('CORS policy: Origin not allowed');
-      err.status = 403;
-      return callback(err);
-    },
-    credentials: true,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-  })
-);
+const corsOptions = {
+  origin: (origin, callback) => {
+    // Allow server-to-server / health checks / curl without Origin header
+    if (!origin) return callback(null, true);
+    const normalized = normalizeOrigin(origin);
+    if (allowedOrigins.has(normalized)) {
+      return callback(null, true);
+    }
+    console.warn(
+      `[CORS] Blocked origin: ${origin} | Allowed origins (${allowedOrigins.size}): ${[...allowedOrigins].join(', ') || '(none)'}`
+    );
+    const err = new Error('CORS policy: Origin not allowed');
+    err.status = 403;
+    return callback(err);
+  },
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept'],
+  optionsSuccessStatus: 204,
+};
+
+// Handle CORS and OPTIONS preflight before authentication and API routes
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 
 app.use(express.json({ limit: '1mb' }));
 
@@ -168,7 +175,7 @@ async function shutdown(signal) {
     // Force exit if connections hang beyond 10s
     setTimeout(() => process.exit(1), 10000).unref();
   } else {
-    await closePool().catch(() => {});
+    await closePool().catch(() => { });
     process.exit(0);
   }
 }

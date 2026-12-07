@@ -21,7 +21,7 @@ services:
       - key: JWT_SECRET
         sync: false
       - key: FRONTEND_URL
-        sync: false
+        value: https://kdu-p1111-apartment-management-syst.vercel.app
       - key: EMAIL_USER
         sync: false
       - key: EMAIL_PASS
