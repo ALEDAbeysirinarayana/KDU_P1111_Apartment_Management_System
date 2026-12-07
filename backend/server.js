@@ -29,9 +29,22 @@ app.use((req, res, next) => {
 });
 
 // CORS — allow localhost in dev, configured Vercel frontend URL(s) in production
+function normalizeOrigin(value) {
+  const cleaned = String(value || '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .replace(/\/+$/, '');
+  if (!cleaned) return '';
+  try {
+    return new URL(cleaned).origin;
+  } catch {
+    return cleaned;
+  }
+}
+
 const configuredOrigins = (process.env.FRONTEND_URL || '')
   .split(',')
-  .map((s) => s.trim().replace(/\/$/, ''))
+  .map(normalizeOrigin)
   .filter(Boolean);
 
 const devOrigins =
@@ -46,10 +59,13 @@ app.use(
     origin: (origin, callback) => {
       // Allow server-to-server / health checks / curl without Origin header
       if (!origin) return callback(null, true);
-      const normalized = origin.replace(/\/$/, '');
+      const normalized = normalizeOrigin(origin);
       if (allowedOrigins.has(normalized)) {
         return callback(null, true);
       }
+      console.warn(
+        `[CORS] Blocked origin: ${origin} | Allowed origins (${allowedOrigins.size}): ${[...allowedOrigins].join(', ') || '(none)'}`
+      );
       const err = new Error('CORS policy: Origin not allowed');
       err.status = 403;
       return callback(err);
